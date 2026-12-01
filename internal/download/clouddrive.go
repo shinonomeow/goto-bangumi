@@ -8,10 +8,8 @@ import (
 	"path"
 	"strings"
 	"sync"
-	"time"
 
 	clouddrive "goto-bangumi/gen"
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 
 	"golang.org/x/time/rate"
@@ -29,8 +27,8 @@ import (
 基于 115open 实测结论（详见 docs/02-clouddrive2-api.md）：
 1: 登陆功能使用 api token，用来简化登陆认证；通过 FindFileByPath 返回的内嵌 CloudAPI 即可拿到 cloudName 和 userName(cloudAccountId)，不强依赖 GetAllCloudApis 权限
 2: 离线下载（AddOfflineFiles）只能接收磁力，直接支持 Hybrid(V1+V2) 与纯 V1 磁力；ResultFilePaths 为空；重复添加报 code 10008，非法链接报 code 10004；批量换行拼接会静默吞错，应逐条提交
-3: check 通过 ListAllOfflineFiles 按 infoHash 查找，1s 内即可查到
-4: 检查下载进度使用 ListAllOfflineFiles（1-based 分页遍历，跨目录无遗漏且不截断），必须以 status == OFFLINE_FINISHED 判完成（不能看 percendDone == 100）；落盘文件用 GetSubFiles(ForceRefresh: true) 配合 OfflineFile.FileId == CloudDriveFile.Id 定位
+3: 列表查询（ListTorrents）通过 ListAllOfflineFiles（1-based 分页，最多拉前 cloudDriveMaxOfflinePages 页，跨目录无遗漏）直接返回状态列表，不做单 hash 检查，由上层统一匹配
+4: 进度状态必须以 status == OFFLINE_FINISHED 判完成（不能看 percendDone == 100），OFFLINE_ERROR 判失败；落盘文件用 GetSubFiles(ForceRefresh: true) 配合 ListTorrents 缓存的 OfflineFile.FileId == CloudDriveFile.Id 定位
 5: 删除任务调用 RemoveOfflineFiles；是否连带删除文件由 DeleteFiles 控制
 6: 重命名（RenameFile）传完整路径与新文件名，同名冲突报 AlreadyExists 且自动更新缓存；移动（MoveFile）原生支持 ConflictPolicy（Overwrite/Rename/Skip），具体覆盖策略可由上层决定
 7: api limit 可选从 GetCloudAPIConfig 拿到 maxQueriesPerSecond，无 Get Cloud APIs 权限时回退默认限速
@@ -43,6 +41,14 @@ const (
 	cloudDriveCheckFolderAfterSecs = 5
 	cloudDriveMaxOfflinePages      = 2
 )
+
+var _ BaseDownloader = (*CloudDriveDownloader)(nil)
+
+// cloudDriveOfflineMeta 缓存 ListTorrents 返回的离线任务元信息，供 GetTorrentFiles 定位落盘目录时复用。
+type cloudDriveOfflineMeta struct {
+	fileID string
+	name   string
+}
 
 // CloudDriveDownloader implements BaseDownloader using CloudDrive2 gRPC API.
 // It maps torrent offline downloads onto the standard downloader interface:
@@ -60,14 +66,17 @@ type CloudDriveDownloader struct {
 	cloudName   string
 	cloudAcctID string
 	limiter     *rate.Limiter
-	// taskFolders 记录本次运行通过 Add 提交的 hash -> 实际目标目录，便于 GetTorrentFiles / GetTorrentInfo 定位
+	// taskFolders 记录本次运行通过 Add 提交的 hash -> 实际目标目录，便于 ListTorrents / GetTorrentFiles 定位
 	taskFolders map[string]string
+	// offlineMeta 记录最近一次 ListTorrents 拿到的 hash -> (fileID, name)，减少 GetTorrentFiles 重复查列表
+	offlineMeta map[string]cloudDriveOfflineMeta
 }
 
 func NewCloudDriveDownloader() *CloudDriveDownloader {
 	return &CloudDriveDownloader{
 		limiter:     rate.NewLimiter(rate.Limit(cloudDriveDefaultQPS), 1),
 		taskFolders: make(map[string]string),
+		offlineMeta: make(map[string]cloudDriveOfflineMeta),
 	}
 }
 
@@ -102,6 +111,9 @@ func (d *CloudDriveDownloader) Init(config *model.DownloaderConfig) error {
 	}
 	if d.taskFolders == nil {
 		d.taskFolders = make(map[string]string)
+	}
+	if d.offlineMeta == nil {
+		d.offlineMeta = make(map[string]cloudDriveOfflineMeta)
 	}
 	d.conn = conn
 	d.rpc = clouddrive.NewCloudDriveFileSrvClient(conn)
@@ -398,7 +410,7 @@ func (d *CloudDriveDownloader) ensureFolder(ctx context.Context, fullPath string
 // returns empty ResultFilePaths in the AddOfflineFiles response.
 // 1. 乐观模式：先直接提交 AddOfflineFiles，仅当返回 codes.NotFound（目标目录不存在）时调用 CreateFolder（原生递归幂等）补建并重试一次
 // 2. 逐条提交磁力（Hybrid V1+V2 与纯 V1 均直接支持），并传 CheckFolderAfterSecs 自动刷新目标目录缓存
-// 3. 记录 hash -> targetFolder，供后续 GetTorrentFiles / GetTorrentInfo 定位
+// 3. 记录 hash -> targetFolder，供后续 ListTorrents / GetTorrentFiles 定位
 func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) ([]string, error) {
 	if torrentInfo == nil {
 		return nil, fmt.Errorf("[CloudDrive2] torrentInfo cannot be nil")
@@ -465,15 +477,16 @@ func (d *CloudDriveDownloader) taskFolderFor(hash string) string {
 }
 
 // listOfflineFiles 使用 ListAllOfflineFiles（1-based 分页）拉取离线任务列表，
-// 避免 ListOfflineFilesByPath 仅查单层目录或单页截断的问题。limit <= 0 表示拉取全部页。
-func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context, limit int) ([]*clouddrive.OfflineFile, error) {
+// 避免 ListOfflineFilesByPath 仅查单层目录或单页截断的问题。
+// maxPages == 0 表示拉取全部页；maxPages > 0 表示最多拉取前 maxPages 页，防止历史任务过多时无效翻页。
+func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context, maxPages uint32) ([]*clouddrive.OfflineFile, error) {
 	cloudName, cloudAcctID, err := d.ensureAccountInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
 
 	var all []*clouddrive.OfflineFile
-	for page := uint32(1); ; page++ {
+	for page := uint32(1); maxPages == 0 || page <= maxPages; page++ {
 		if err := d.wait(ctx); err != nil {
 			return nil, err
 		}
@@ -487,9 +500,6 @@ func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context, limit int) 
 		}
 		files := res.GetOfflineFiles()
 		all = append(all, files...)
-		if limit > 0 && len(all) >= limit {
-			return all[:limit], nil
-		}
 		if len(files) == 0 || page >= res.GetPageCount() {
 			break
 		}
@@ -498,73 +508,91 @@ func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context, limit int) 
 }
 
 // findOfflineFile 通过 ListAllOfflineFiles 逐页查找指定 info hash（大小写不敏感），
-// 命中即提前返回，最多查询前 cloudDriveMaxOfflinePages 页（默认 2 页）以避免历史任务过多时无效翻页。
+// 仅作为 GetTorrentFiles 未命中 offlineMeta 缓存时的兜底。
 func (d *CloudDriveDownloader) findOfflineFile(ctx context.Context, hash string) (*clouddrive.OfflineFile, error) {
-	cloudName, cloudAcctID, err := d.ensureAccountInfo(ctx)
+	files, err := d.listOfflineFiles(ctx, cloudDriveMaxOfflinePages)
 	if err != nil {
 		return nil, err
 	}
-
-	for page := uint32(1); page <= cloudDriveMaxOfflinePages; page++ {
-		if err := d.wait(ctx); err != nil {
-			return nil, err
-		}
-		res, err := d.rpc.ListAllOfflineFiles(d.authCtx(ctx), &clouddrive.OfflineFileListAllRequest{
-			CloudName:      cloudName,
-			CloudAccountId: cloudAcctID,
-			Page:           page,
-		})
-		if err != nil {
-			return nil, rpcError(ctx, "CloudDrive2 ListAllOfflineFiles", err)
-		}
-		files := res.GetOfflineFiles()
-		for _, f := range files {
-			if strings.EqualFold(f.GetInfoHash(), hash) {
-				return f, nil
-			}
-		}
-		if len(files) == 0 || page >= res.GetPageCount() {
-			break
+	for _, f := range files {
+		if strings.EqualFold(f.GetInfoHash(), hash) {
+			return f, nil
 		}
 	}
-
-	return nil, &apperrors.DownloadKeyError{
-		Err: fmt.Errorf("offline task not found"),
-		Key: hash,
-	}
+	return nil, fmt.Errorf("[CloudDrive2] offline task not found: %s", hash)
 }
 
-// GetTorrentInfo looks up an offline download task by its info hash.
+// ListTorrents 批量拉取离线下载列表并映射为统一的 TorrentDownloadInfo（不做按 hash 检查，由上层统一匹配）。
 // 实测中 115open 会出现 status=OFFLINE_DOWNLOADING 但 percendDone=100.0% 的中间态，
-// 因此严格以 OFFLINE_FINISHED 判断完成，OFFLINE_ERROR 返回明确错误。
-func (d *CloudDriveDownloader) GetTorrentInfo(ctx context.Context, hash string) (*model.TorrentDownloadInfo, error) {
-	f, err := d.findOfflineFile(ctx, hash)
+// 因此严格以 OFFLINE_FINISHED 判断完成，OFFLINE_ERROR 标记为 DownloadStatusError。
+// 同时缓存 hash -> (FileId, Name)，供后续 GetTorrentFiles 直接定位落盘目录。
+func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error) {
+	files, err := d.listOfflineFiles(ctx, cloudDriveMaxOfflinePages)
 	if err != nil {
 		return nil, err
 	}
 
-	info := &model.TorrentDownloadInfo{
-		SavePath: d.taskFolderFor(hash),
-		ETA:      -1,
+	result := make([]*model.TorrentDownloadInfo, 0, len(files))
+
+	d.mu.Lock()
+	for _, f := range files {
+		hash := strings.ToLower(f.GetInfoHash())
+		folder := d.taskFolders[hash]
+		if folder == "" {
+			folder = d.savePath
+		}
+		d.offlineMeta[hash] = cloudDriveOfflineMeta{
+			fileID: f.GetFileId(),
+			name:   f.GetName(),
+		}
+
+		info := &model.TorrentDownloadInfo{
+			Hash:     hash,
+			Name:     f.GetName(),
+			SavePath: folder,
+			Status:   model.DownloadStatusDownloading,
+			ETA:      -1,
+		}
+		switch f.GetStatus() {
+		case clouddrive.OfflineFileStatus_OFFLINE_FINISHED:
+			info.Status = model.DownloadStatusCompleted
+			info.ETA = 0
+		case clouddrive.OfflineFileStatus_OFFLINE_ERROR:
+			info.Status = model.DownloadStatusError
+		}
+		result = append(result, info)
 	}
-	switch f.GetStatus() {
-	case clouddrive.OfflineFileStatus_OFFLINE_FINISHED:
-		info.ETA = 0
-		info.Completed = int(time.Now().Unix())
-	case clouddrive.OfflineFileStatus_OFFLINE_ERROR:
-		return nil, fmt.Errorf("[CloudDrive2] offline task failed: hash=%s name=%s", hash, f.GetName())
-	}
-	return info, nil
+	d.mu.Unlock()
+
+	return result, nil
 }
 
 // GetTorrentFiles lists downloaded files for the offline task identified by hash.
 // 对于 115open，单文件种子也会强包一层同名目录，且 OfflineFile.FileId == CloudDriveFile.Id。
+// 优先复用 ListTorrents 缓存的 FileId / Name，未命中时再回退查离线列表；
 // 因目录缓存默认不过期（dirCacheTTL=0），统一使用 ForceRefresh: true 定位目录并递归收集文件，
 // 返回 CloudDrive2 完整虚拟路径，可直接传给 Rename / Move。
 func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string) ([]string, error) {
-	f, err := d.findOfflineFile(ctx, hash)
-	if err != nil {
-		return nil, err
+	lowerHash := strings.ToLower(hash)
+	d.mu.RLock()
+	meta := d.offlineMeta[lowerHash]
+	d.mu.RUnlock()
+
+	fileID := meta.fileID
+	taskName := meta.name
+	if fileID == "" {
+		f, err := d.findOfflineFile(ctx, hash)
+		if err != nil {
+			return nil, err
+		}
+		fileID = f.GetFileId()
+		taskName = f.GetName()
+		d.mu.Lock()
+		d.offlineMeta[lowerHash] = cloudDriveOfflineMeta{
+			fileID: fileID,
+			name:   taskName,
+		}
+		d.mu.Unlock()
 	}
 
 	baseFolder := d.taskFolderFor(hash)
@@ -579,8 +607,6 @@ func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string)
 
 	// 优先用 OfflineFile.FileId 精确匹配，其次回退按 Name 匹配
 	var target *clouddrive.CloudDriveFile
-	fileID := f.GetFileId()
-	taskName := f.GetName()
 	for _, entry := range entries {
 		if fileID != "" && entry.GetId() == fileID {
 			target = entry
@@ -649,42 +675,6 @@ func (d *CloudDriveDownloader) listSubFiles(ctx context.Context, dirPath string,
 		all = append(all, reply.GetSubFiles()...)
 	}
 	return all, nil
-}
-
-// TorrentsInfo returns all offline download tasks as generic maps.
-// statusFilter, category, tag are accepted for interface compatibility
-// but CloudDrive2 does not support server-side filtering on offline tasks.
-func (d *CloudDriveDownloader) TorrentsInfo(ctx context.Context, statusFilter, category string, tag *string, limit int) ([]map[string]any, error) {
-	files, err := d.listOfflineFiles(ctx, limit)
-	if err != nil {
-		return nil, err
-	}
-
-	savePath := d.getSavePath()
-	result := make([]map[string]any, 0, len(files))
-	for _, f := range files {
-		result = append(result, map[string]any{
-			"hash":      f.GetInfoHash(),
-			"name":      f.GetName(),
-			"size":      f.GetSize(),
-			"status":    f.GetStatus().String(),
-			"progress":  f.GetPercendDone(),
-			"file_id":   f.GetFileId(),
-			"parent_id": f.GetParentId(),
-			"save_path": savePath,
-			"category":  "GotoBangumi",
-		})
-	}
-	return result, nil
-}
-
-// CheckHash verifies an info hash exists in the offline download list.
-func (d *CloudDriveDownloader) CheckHash(ctx context.Context, hash string) (string, error) {
-	f, err := d.findOfflineFile(ctx, hash)
-	if err != nil {
-		return hash, err
-	}
-	return f.GetInfoHash(), nil
 }
 
 // Rename renames a file at oldPath to newPath on the CloudDrive2 filesystem.
@@ -779,7 +769,9 @@ func (d *CloudDriveDownloader) Delete(ctx context.Context, hashes []string) erro
 
 	d.mu.Lock()
 	for _, h := range hashes {
-		delete(d.taskFolders, strings.ToLower(h))
+		lower := strings.ToLower(h)
+		delete(d.taskFolders, lower)
+		delete(d.offlineMeta, lower)
 	}
 	d.mu.Unlock()
 	return nil

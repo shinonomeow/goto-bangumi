@@ -11,9 +11,9 @@
   - 标题基础解析复用上游 `github.com/shinonomeow/AniTitleParser`（固定补丁目录 `./config/patches`）。
   - 提供零正则 Mikan 解析、TMDB 查询与本地路径解析。
 - **刷新分析 `internal/refresh`**：对比新种子、识别新番剧（Mikan / TMDB / 标题解析）、按过滤规则筛选并提交任务。
-- **任务流转 `internal/taskrunner`**：管理单个种子的生命周期（添加、检查、下载、重命名、通知），以种子 URL 去重，同一时间一个种子只进入一次。
+- **任务流转 `internal/taskrunner`**：管理种子的生命周期（添加、批量检查与下载监控、重命名），支持单任务并发与批量轮询阶段，以种子 URL 去重，同一时间一个种子只进入一次。
 - **定时调度 `internal/scheduler` / `internal/task`**：按配置周期定时触发 RSS 刷新任务。
-- **种子下载 `internal/download`**：抽象下载器接口（支持 qBittorrent / CloudDrive / Alist），提供下载、检查、移动与重命名。
+- **种子下载 `internal/download`**：抽象下载器接口（支持 qBittorrent / CloudDrive / Alist），提供添加下载、批量状态列表、文件查询、移动与重命名。
 - **重命名 `internal/rename`**：根据番剧信息与解析出的集数生成标准文件名，跳过 `0.5` 特别篇并触发通知。
 - **网络请求 `internal/network`**：基于标准库 `net/http` 与 `RoundTripper` 链，提供代理、按站点限速、429/5xx 指数退避重试、GET 内存缓存与 `singleflight` 去重。
 - **海报缓存 `internal/poster`**：负责海报下载（绕过 HTTP 内存缓存、图片魔数校验）与本地磁盘缓存（`./data/posters`，SHA-256 命名、原子落盘）。

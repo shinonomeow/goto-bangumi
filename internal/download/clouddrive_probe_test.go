@@ -1154,7 +1154,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 
 // ============================================================================
 // Stage 5: 真实端到端验证改写后的 CloudDriveDownloader
-// 流程: Init -> Check -> Add(不存在的多级子目录) -> CheckHash -> 轮询 GetTorrentInfo ->
+// 流程: Init -> Check -> Add(不存在的多级子目录) -> 轮询 ListTorrents ->
 //       GetTorrentFiles -> Rename -> Move(不存在的目标目录) -> Delete -> 清理沙箱
 // ============================================================================
 
@@ -1199,28 +1199,41 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 		_ = dl.Delete(context.Background(), hashes)
 	})
 
-	// 3. CheckHash 确认任务已入列
-	trueHash, err := dl.CheckHash(ctx, hashes[0])
-	if err != nil {
-		t.Fatalf("CheckHash 失败: %v", err)
-	}
-	t.Logf("[3. CheckHash] 成功: trueHash=%s", trueHash)
-
-	// 4. 轮询 GetTorrentInfo 直到下载完成
-	var info *model.TorrentDownloadInfo
+	// 3. 轮询 ListTorrents 确认任务入列并等待下载完成
+	var (
+		trueHash string
+		info     *model.TorrentDownloadInfo
+	)
 	deadline := time.Now().Add(45 * time.Second)
 	for attempt := 1; time.Now().Before(deadline); attempt++ {
-		info, err = dl.GetTorrentInfo(ctx, trueHash)
+		torrents, err := dl.ListTorrents(ctx)
 		if err != nil {
-			t.Fatalf("GetTorrentInfo 第 %d 次失败: %v", attempt, err)
+			t.Fatalf("ListTorrents 第 %d 次失败: %v", attempt, err)
 		}
-		t.Logf("[4. GetTorrentInfo #%d] completed=%d eta=%d savePath=%s", attempt, info.Completed, info.ETA, info.SavePath)
-		if info.Completed > 0 {
+		info = nil
+		for _, item := range torrents {
+			if strings.EqualFold(item.Hash, hashes[0]) {
+				info = item
+				trueHash = item.Hash
+				break
+			}
+		}
+		if info == nil {
+			t.Logf("[3. ListTorrents #%d] 尚未查到 hash=%s（列表共 %d 项）", attempt, hashes[0], len(torrents))
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		t.Logf("[3. ListTorrents #%d] hash=%s status=%d eta=%d savePath=%s",
+			attempt, info.Hash, info.Status, info.ETA, info.SavePath)
+		if info.Status == model.DownloadStatusError {
+			t.Fatalf("离线任务失败: %+v", info)
+		}
+		if info.Status == model.DownloadStatusCompleted {
 			break
 		}
 		time.Sleep(3 * time.Second)
 	}
-	if info == nil || info.Completed <= 0 {
+	if info == nil || info.Status != model.DownloadStatusCompleted {
 		t.Fatalf("轮询超时，任务未完成")
 	}
 

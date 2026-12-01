@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,15 +22,18 @@ const (
 	qbAPIDelete      = "/api/v2/torrents/delete"
 	qbAPIGetFiles    = "/api/v2/torrents/files"
 	qbAPIInfo        = "/api/v2/torrents/info"
-	qbAPIProperties  = "/api/v2/torrents/properties"
 	qbAPIRenameFile  = "/api/v2/torrents/renameFile"
 	qbAPISetLocation = "/api/v2/torrents/setLocation"
 	qbAPIVersion     = "/api/v2/app/version"
+
+	qbCategory = "GotoBangumi"
 
 	qbTimeout = 10 * time.Second
 	qbQPS     = 5.0 // 对应 200ms 最小请求间隔
 	qbBurst   = 1
 )
+
+var _ BaseDownloader = (*QBittorrentDownloader)(nil)
 
 // QBittorrentDownloader qBittorrent 下载器实现，复用 network.Client 进行限速、鉴权与请求管理。
 type QBittorrentDownloader struct {
@@ -148,72 +150,41 @@ func (d *QBittorrentDownloader) GetTorrentFiles(ctx context.Context, hash string
 	return fileNames, nil
 }
 
-// GetTorrentInfo 获取单个种子详细信息
-// 成功时返回 TorrentDownloadInfo, 失败返回 nil
-func (d *QBittorrentDownloader) GetTorrentInfo(ctx context.Context, hash string) (*model.TorrentDownloadInfo, error) {
-	var props model.QBTorrentProperties
-	if err := d.client.GetJSON(ctx, d.endpoint(qbAPIProperties, url.Values{"hash": {hash}}), &props); err != nil {
-		// 404 表示种子不存在但连接正常
-		if apperrors.GetStatusCode(err) == http.StatusNotFound {
-			slog.Warn("[qBittorrent] 种子不存在", "hash", hash)
-			return nil, &apperrors.DownloadKeyError{Err: fmt.Errorf("种子不存在"), Key: hash}
-		}
-		if apperrors.IsParseError(err) {
-			return nil, fmt.Errorf("解析种子信息失败: %w", err)
-		}
-		if apperrors.IsNetworkError(err) && apperrors.GetStatusCode(err) == 0 {
-			slog.Error("[qBittorrent] torrent_info 连接错误", "error", err)
-		}
-		return nil, classifyQBError("获取种子信息", err)
-	}
-
-	slog.Debug("[qBittorrent] 种子信息", "hash", hash, "eta", props.Eta, "save_path", props.SavePath, "completion_date", props.CompletionDate)
-
-	// 处理 completion_date
-	completionDate := 0
-	if props.CompletionDate != -1 {
-		completionDate = int(props.CompletionDate)
-	}
-
-	return &model.TorrentDownloadInfo{
-		ETA:       int(props.Eta),
-		SavePath:  props.SavePath,
-		Completed: completionDate,
-	}, nil
-}
-
-// TorrentsInfo 获取种子信息列表
-func (d *QBittorrentDownloader) TorrentsInfo(ctx context.Context, statusFilter, category string, tag *string, limit int) ([]map[string]any, error) {
+// ListTorrents 批量获取 GotoBangumi 分类下所有种子的状态列表
+// 下载器只提供纯列表并完成字段映射，不做按 hash 匹配，由上层统一检查
+func (d *QBittorrentDownloader) ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error) {
 	query := url.Values{
-		"filter":   {statusFilter},
-		"category": {category},
-		"sort":     {"completion_on"},
-		"reverse":  {"true"},
-	}
-	if tag != nil {
-		query.Set("tag", *tag)
-	}
-	if limit > 0 {
-		query.Set("limit", strconv.Itoa(limit))
+		"category": {qbCategory},
 	}
 
-	var result []map[string]any
-	if err := d.client.GetJSON(ctx, d.endpoint(qbAPIInfo, query), &result); err != nil {
+	var items []model.QBTorrentInfo
+	if err := d.client.GetJSON(ctx, d.endpoint(qbAPIInfo, query), &items); err != nil {
 		if apperrors.IsParseError(err) {
 			return nil, fmt.Errorf("解析种子列表失败: %w", err)
 		}
 		return nil, classifyQBError("获取种子列表", err)
 	}
-	return result, nil
-}
 
-// CheckHash 检查种子是否存在，返回真实的 hash
-func (d *QBittorrentDownloader) CheckHash(ctx context.Context, hash string) (string, error) {
-	info, err := d.GetTorrentInfo(ctx, hash)
-	if info != nil {
-		return hash, nil
+	result := make([]*model.TorrentDownloadInfo, 0, len(items))
+	for _, item := range items {
+		info := &model.TorrentDownloadInfo{
+			Hash:       strings.ToLower(item.Hash),
+			InfoHashV1: strings.ToLower(item.InfoHashV1),
+			InfoHashV2: strings.ToLower(item.InfoHashV2),
+			Name:       item.Name,
+			SavePath:   item.SavePath,
+			ETA:        int(item.Eta),
+			Status:     model.DownloadStatusDownloading,
+		}
+		switch {
+		case item.State == "error" || item.State == "missingFiles":
+			info.Status = model.DownloadStatusError
+		case item.CompletionOn > 0:
+			info.Status = model.DownloadStatusCompleted
+		}
+		result = append(result, info)
 	}
-	return hash, err
+	return result, nil
 }
 
 // Add 添加种子
@@ -221,7 +192,7 @@ func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *model.Torr
 	// 准备基础表单数据
 	data := map[string]string{
 		"savepath": savePath,
-		"category": "GotoBangumi",
+		"category": qbCategory,
 		"paused":   "false",
 		"autoTMM":  "false",
 	}

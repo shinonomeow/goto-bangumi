@@ -10,10 +10,10 @@ import (
 
 // BaseDownloader 定义下载器的基础接口
 // 主要实现以下功能:
-// 1. renamer,用以实现重命名功能 hash, old name, new name
+// 1. renamer, 用以实现重命名功能 hash, old name, new name
 // 2. move, 用以实现改数据后的转移
 // 3. add, 用以加种子
-// 4. get_info, 获取当前所有的有关种子
+// 4. list, 批量获取当前所有受管种子的状态列表（不做单 hash 检查，由上层统一匹配）
 // 5. check, 启动时检查连通性和 token, 并刷新下载器信息
 type BaseDownloader interface {
 	// Init 初始化下载器
@@ -25,11 +25,8 @@ type BaseDownloader interface {
 	// GetTorrentFiles 获取种子的所有文件列表
 	GetTorrentFiles(ctx context.Context, hash string) ([]string, error)
 
-	// GetTorrentInfo 获取单个种子的信息
-	GetTorrentInfo(ctx context.Context, hash string) (*model.TorrentDownloadInfo, error)
-
-	// TorrentsInfo 获取种子信息列表
-	TorrentsInfo(ctx context.Context, statusFilter, category string, tag *string, limit int) ([]map[string]any, error)
+	// ListTorrents 批量获取下载器中的种子状态列表（下载器只提供列表，不做按 hash 检查）
+	ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error)
 
 	// Rename 重命名种子文件
 	Rename(ctx context.Context, torrentHash, oldPath, newPath string) error
@@ -39,9 +36,6 @@ type BaseDownloader interface {
 
 	// Add 添加种子
 	Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) ([]string, error)
-
-	// CheckHash 检查种子是否存在，返回真实的hash
-	CheckHash(ctx context.Context, hash string) (string, error)
 
 	// Delete 删除种子
 	Delete(ctx context.Context, hashes []string) error

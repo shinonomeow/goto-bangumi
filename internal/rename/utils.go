@@ -5,17 +5,29 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/parser"
 )
 
 func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*model.Bangumi, error) {
-	// 从 download 中拿到下载文件的目录信息
-	downloadInfo, err := r.downloader.GetTorrentInfo(ctx, torrent.DownloadUID)
+	// 从 download 列表中找到对应种子的下载目录信息
+	torrents, err := r.downloader.ListTorrents(ctx)
 	if err != nil {
-		slog.Error("[rename] Failed to get torrent download info", "name", torrent.Name, "error", err)
+		slog.Error("[rename] Failed to list torrents", "name", torrent.Name, "error", err)
 		return nil, err
+	}
+	var downloadInfo *model.TorrentDownloadInfo
+	for _, item := range torrents {
+		if strings.EqualFold(item.Hash, torrent.DownloadUID) {
+			downloadInfo = item
+			break
+		}
+	}
+	if downloadInfo == nil {
+		slog.Error("[rename] Torrent not found in downloader list", "name", torrent.Name, "duid", torrent.DownloadUID)
+		return nil, fmt.Errorf("torrent not found: %s", torrent.DownloadUID)
 	}
 	savePath := downloadInfo.SavePath
 	// 从 savePath 提取出 bangumi 的名字和季度 以及 可能存在的年份 组成为 savePath/BangumiName (Year)/Season \d

@@ -11,39 +11,45 @@ import (
 
 /*
 整体的一个思路说明
-一个任务有几个阶段, 每个阶段有对应的 handler, 目前每个阶段只有一个 handler
+一个任务有几个阶段, 每个阶段有对应的单任务 handler 或批量 batchHandler
 所有和下载器有关的交互都要提交任务来运行，不允许自己跑
 下载任务只能有 n 个，下载槽位有超时机制，超过时间会被强制释放，让其他的任务有机会下载
 调度优先看有下载槽位的任务，如果都在休息，就看一般任务
+批量阶段（如 PhaseDownloading）不走单任务 worker，由独立轮询协程按防抖周期集中拉取一次列表并统一结算
 每个任务可以被单独取消，删除所有的调度
 任务超时失败的任务也不再处理
 
 Task 并发模型
-1. scheduler 只有一个 goroutine，但 dispatch 出的不同任务可以在 maxConcurrency 限制下并行执行。
-2. 同一个 Task 同一时间最多执行一个 handler。scheduler 选中任务时把状态改为 Queued，worker 开始时
-   改为 Running；阶段可以继续时恢复为 Ready，需要延迟轮询时进入 Waiting。
-3. Submit、Cancel、handler 完成和轮询定时唤醒可能来自不同 goroutine。tasks 和 downloadSlots
+1. scheduler 只有一个 goroutine，但 dispatch 出的不同单任务可以在 maxConcurrency 限制下并行执行；
+   每个批量阶段另有 1 个 batchLoop goroutine 串行批量执行，无任务时休眠。
+2. 同一个 Task 同一时间最多执行一个 handler。scheduler 选中单任务时把状态改为 Queued，worker 开始时
+   改为 Running；阶段可以继续时恢复为 Ready，需要延迟轮询或等待批量检查时进入 Waiting。
+3. Submit、Cancel、handler/batchHandler 完成和轮询定时唤醒可能来自不同 goroutine。tasks 和 downloadSlots
    必须始终在 r.mu 下访问。
 4. Task 自身的调度字段由 task.Mutex 保护；同时需要 r.mu 和 task.Mutex 时，固定先获取 r.mu，
    再获取 task.Mutex，避免锁顺序反转。
-5. handler 运行期间独占当前 Task，可以直接更新业务字段；其他 goroutine 若要访问同一个 Task，
+5. handler / batchHandler 运行期间独占当前 Task，可以直接更新业务字段；其他 goroutine 若要访问同一个 Task，
    必须使用 task.Mutex。Task 引用的 Torrent、Bangumi 不会因为锁住 Task 自动获得并发保护。
 6. Cancel 可以和 handler 同时发生：CancelFunc 可以并发调用，但 handler 可能在收到取消后继续收尾。
    当前 tasks 和 downloadSlots 都以 link 为 key；旧 handler 退出前若提交了相同 link 的新 Task，
-   因此清理时必须校验 Task 对象身份，不能只按 link 删除。
-7. PollAfter 使任务进入 Waiting；定时回调校验 Task 对象身份后把任务改为 Ready，再唤醒 scheduler。
+   因此清理与结算时必须校验 Task 对象身份，不能只按 link 删除。
+7. PollAfter 使任务进入 Waiting；单任务定时回调校验 Task 对象身份后把任务改为 Ready 再唤醒 scheduler，
+   批量阶段则由 batchLoop 统一按本批 PollAfter 定时拉取。
 8. 任务状态转换说明：
 Created: 初次提交，未被调度
 Ready: 当前可以执行，等待 scheduler 调度
-Waiting: 等待 PollAfter 到期
-Queued: 已被调度，等待 worker 执行
-Running: worker 正在执行 handler
+Waiting: 等待 PollAfter 到期，或等待批量阶段下一轮检查
+Queued: 已被 scheduler 选中，等待 worker 执行
+Running: worker 或 batchLoop 正在执行 handler
 Completed: 已结束，不再调度
 */
 
 // TaskRunner 任务执行器
 type TaskRunner struct {
-	handlers map[model.TaskPhase]PhaseFunc
+	handlers      map[model.TaskPhase]PhaseFunc
+	batchHandlers map[model.TaskPhase]BatchPhaseFunc
+	batchSignals  map[model.TaskPhase]chan struct{}
+	batchDebounce time.Duration
 
 	// 保护 tasks 和 downloadSlots。
 	// 同时需要锁 Task 时，固定先获取 mu，再获取 task.Mutex。
@@ -65,11 +71,14 @@ type TaskRunner struct {
 }
 
 // New 创建任务执行器。
-// maxDownload 表示最多同时持有下载流水线槽位的任务数；槽位可能跨 Adding/Checking/Downloading 多个阶段持有。
+// maxDownload 表示最多同时持有下载流水线槽位的任务数；槽位跨 Adding/Downloading 阶段持有。
 // 默认的并行任务数是 8, 下载槽位数是 4
 func New(maxConcurrency, maxDownload int) *TaskRunner {
 	return &TaskRunner{
 		handlers:      make(map[model.TaskPhase]PhaseFunc),
+		batchHandlers: make(map[model.TaskPhase]BatchPhaseFunc),
+		batchSignals:  make(map[model.TaskPhase]chan struct{}),
+		batchDebounce: 2 * time.Second,
 		tasks:         make(map[string]*model.Task),
 		runningSem:    make(chan struct{}, maxConcurrency),
 		maxDownload:   maxDownload,
@@ -79,9 +88,22 @@ func New(maxConcurrency, maxDownload int) *TaskRunner {
 	}
 }
 
-// Register 注册阶段处理器
+// Register 注册单任务阶段处理器
 func (r *TaskRunner) Register(phase model.TaskPhase, handler PhaseFunc) {
 	r.handlers[phase] = handler
+}
+
+// RegisterBatch 注册批量阶段处理器（同一阶段所有任务由单协程集中拉取并结算）
+func (r *TaskRunner) RegisterBatch(phase model.TaskPhase, handler BatchPhaseFunc) {
+	r.batchHandlers[phase] = handler
+	if _, exists := r.batchSignals[phase]; !exists {
+		r.batchSignals[phase] = make(chan struct{}, 1)
+	}
+}
+
+func (r *TaskRunner) isBatchPhase(phase model.TaskPhase) bool {
+	_, ok := r.batchHandlers[phase]
+	return ok
 }
 
 // notify 非阻塞写入 signal
@@ -89,6 +111,16 @@ func (r *TaskRunner) notify() {
 	select {
 	case r.signal <- struct{}{}:
 	default:
+	}
+}
+
+// notifyBatch 非阻塞唤醒对应批量阶段的轮询循环
+func (r *TaskRunner) notifyBatch(phase model.TaskPhase) {
+	if ch, ok := r.batchSignals[phase]; ok {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -107,10 +139,10 @@ func (r *TaskRunner) holdingSlotLocked(task *model.Task) bool {
 // Submit 提交任务
 func (r *TaskRunner) Submit(task *model.Task) bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	link := task.Torrent.Link
 
 	if _, exists := r.tasks[link]; exists {
+		r.mu.Unlock()
 		slog.Debug("[taskrunner] 任务已存在，忽略", "link", link)
 		return false
 	}
@@ -118,10 +150,21 @@ func (r *TaskRunner) Submit(task *model.Task) bool {
 	task.Lock()
 	task.CancelFunc = cancel
 	task.Ctx = ctx
+	phase := task.CurrentPhase
+	batch := r.isBatchPhase(phase)
+	if batch {
+		task.State = model.TaskStateWaiting
+	}
 	task.Unlock()
 	r.tasks[link] = task
+	r.mu.Unlock()
+
 	slog.Debug("[taskrunner] 提交任务", "torrent", task.Torrent.Name)
-	r.notify()
+	if batch {
+		r.notifyBatch(phase)
+	} else {
+		r.notify()
+	}
 	return true
 }
 
@@ -145,12 +188,18 @@ func (r *TaskRunner) Cancel(link string) {
 	r.notify()
 }
 
-// Start 启动 scheduler
+// Start 启动 scheduler 及各批量阶段轮询循环
 func (r *TaskRunner) Start(ctx context.Context) {
 	ctx, r.cancel = context.WithCancel(ctx)
 	r.wg.Go(func() {
 		r.scheduler(ctx)
 	})
+	for phase, handler := range r.batchHandlers {
+		sig := r.batchSignals[phase]
+		r.wg.Go(func() {
+			r.batchLoop(ctx, phase, handler, sig)
+		})
+	}
 }
 
 // Stop 关闭所有任务
@@ -228,7 +277,7 @@ func (r *TaskRunner) pickTask() *model.Task {
 func (r *TaskRunner) pickTaskLocked(match func(*model.Task) bool) *model.Task {
 	for _, task := range r.tasks {
 		task.Lock()
-		if (task.State != model.TaskStateCreated && task.State != model.TaskStateReady) || !match(task) {
+		if (task.State != model.TaskStateCreated && task.State != model.TaskStateReady) || r.isBatchPhase(task.CurrentPhase) || !match(task) {
 			task.Unlock()
 			continue
 		}
@@ -344,11 +393,16 @@ func (r *TaskRunner) process(ctx context.Context, task *model.Task) {
 	r.advance(task)
 }
 
-// advance 推进到下一阶段
-// 现在是按阶段推进, 后序再考虑阶段跳转的情况
-func (r *TaskRunner) advance(task *model.Task) {
+// advance 推进到下一阶段，返回是否成功推进
+// 现在是按阶段推进, 后续再考虑阶段跳转的情况
+func (r *TaskRunner) advance(task *model.Task) bool {
 	r.mu.Lock()
 	task.Lock()
+	if r.tasks[task.Torrent.Link] != task || task.State != model.TaskStateRunning {
+		task.Unlock()
+		r.mu.Unlock()
+		return false
+	}
 	oldPhase := task.CurrentPhase
 	nextPhase := oldPhase + 1
 	// FAIL->END, COMPLETED->END
@@ -365,19 +419,214 @@ func (r *TaskRunner) advance(task *model.Task) {
 		task.Unlock()
 		r.mu.Unlock()
 		slog.Debug("[taskrunner] 任务完成", "torrent", task.Torrent.Name)
-		return
+		return true
 	}
 
 	if !needsDownloadSlot(nextPhase) {
 		r.releaseSlotLocked(task)
 	}
+	batch := r.isBatchPhase(nextPhase)
+	if batch {
+		task.State = model.TaskStateWaiting
+	} else {
+		task.State = model.TaskStateReady
+	}
 	task.Unlock()
 	r.mu.Unlock()
+
+	if batch {
+		r.notifyBatch(nextPhase)
+	}
 
 	slog.Debug("[taskrunner] 阶段变更",
 		"torrent", task.Torrent.Name,
 		"from", oldPhase,
 		"to", nextPhase)
+	return true
+}
+
+// batchLoop 单个批量阶段的轮询循环：空闲时挂起（0 请求），新任务进入时按 batchDebounce 防抖凑批，
+// 执行后按本批返回的 PollAfter 统一安排下一轮检查。
+func (r *TaskRunner) batchLoop(ctx context.Context, phase model.TaskPhase, handler BatchPhaseFunc, sig <-chan struct{}) {
+	var (
+		timer    *time.Timer
+		timerCh  <-chan time.Time
+		nextFire time.Time
+	)
+
+	stopTimer := func() {
+		if timer != nil {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		timerCh = nil
+		nextFire = time.Time{}
+	}
+	defer stopTimer()
+
+	resetTimer := func(d time.Duration) {
+		if d < 0 {
+			d = 0
+		}
+		if timer == nil {
+			timer = time.NewTimer(d)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(d)
+		}
+		timerCh = timer.C
+		nextFire = time.Now().Add(d)
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sig:
+			// 新任务进入该批量阶段：空闲或距下次轮询超过防抖窗口时，拉近到 batchDebounce 后触发
+			if nextFire.IsZero() || time.Until(nextFire) > r.batchDebounce {
+				resetTimer(r.batchDebounce)
+			}
+		case <-timerCh:
+			timerCh = nil
+			nextFire = time.Time{}
+			pollAfter := r.runBatch(ctx, phase, handler)
+			if pollAfter > 0 {
+				resetTimer(pollAfter)
+			} else if r.hasBatchTasks(phase) {
+				resetTimer(r.batchDebounce)
+			}
+		}
+	}
+}
+
+// runBatch 收集当前处于 phase 的所有任务，集中调用一次 handler 并逐个结算结果。
+func (r *TaskRunner) runBatch(ctx context.Context, phase model.TaskPhase, handler BatchPhaseFunc) time.Duration {
+	now := time.Now()
+	var (
+		tasks      []*model.Task
+		expiredAny bool
+	)
+
+	r.mu.Lock()
+	for _, task := range r.tasks {
+		task.Lock()
+		if task.CurrentPhase != phase || task.State == model.TaskStateRunning || task.State == model.TaskStateCompleted {
+			task.Unlock()
+			continue
+		}
+		if task.StartTime.IsZero() {
+			task.StartTime = now
+		}
+		if task.EndTime.IsZero() {
+			task.EndTime = now.Add(r.slotTimeout)
+		}
+		if r.holdingSlotLocked(task) && now.After(task.EndTime) {
+			slog.Info("[taskrunner] 下载槽位超时，释放槽位",
+				"torrent", task.Torrent.Name,
+				"held", time.Since(task.StartTime))
+			r.releaseSlotLocked(task)
+			expiredAny = true
+		}
+		task.State = model.TaskStateRunning
+		task.Unlock()
+		tasks = append(tasks, task)
+	}
+	r.mu.Unlock()
+
+	if expiredAny {
+		r.notify()
+	}
+	if len(tasks) == 0 {
+		return 0
+	}
+
+	batchRes := handler(ctx, tasks)
+
+	var (
+		remaining   bool
+		advancedAny bool
+	)
+	for _, task := range tasks {
+		res, hasRes := batchRes.Results[task]
+		if !hasRes && batchRes.PollAfter > 0 {
+			res = PhaseResult{PollAfter: batchRes.PollAfter}
+		}
+
+		if res.Err != nil {
+			slog.Error("[taskrunner] 任务失败",
+				"torrent", task.Torrent.Name,
+				"phase", phase,
+				"error", res.Err)
+			r.mu.Lock()
+			task.Lock()
+			if r.tasks[task.Torrent.Link] == task && task.State == model.TaskStateRunning {
+				task.CurrentPhase = model.PhaseFailed
+				task.State = model.TaskStateCompleted
+				task.ErrorMsg = res.Err.Error()
+				r.removeTaskLocked(task)
+				advancedAny = true
+			}
+			task.Unlock()
+			r.mu.Unlock()
+			continue
+		}
+
+		if res.PollAfter > 0 {
+			r.mu.Lock()
+			task.Lock()
+			if r.tasks[task.Torrent.Link] == task && task.State == model.TaskStateRunning {
+				poll := batchRes.PollAfter
+				if poll <= 0 {
+					poll = res.PollAfter
+				}
+				task.NextPoll = time.Now().Add(poll)
+				task.State = model.TaskStateWaiting
+				remaining = true
+			}
+			task.Unlock()
+			r.mu.Unlock()
+			continue
+		}
+
+		if r.advance(task) {
+			advancedAny = true
+		}
+	}
+
+	if advancedAny {
+		r.notify()
+	}
+	if !remaining {
+		return 0
+	}
+	if batchRes.PollAfter > 0 {
+		return batchRes.PollAfter
+	}
+	return 5 * time.Second
+}
+
+func (r *TaskRunner) hasBatchTasks(phase model.TaskPhase) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, task := range r.tasks {
+		task.Lock()
+		match := task.CurrentPhase == phase && task.State != model.TaskStateCompleted
+		task.Unlock()
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // makeTaskReady 将到期的等待任务转为 Ready。

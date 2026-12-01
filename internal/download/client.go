@@ -38,10 +38,6 @@ func (c *DownloadClient) CheckConnection(ctx context.Context) error {
 	return c.Downloader.Check(ctx)
 }
 
-func (c *DownloadClient) Check(ctx context.Context, hash string) (string, error) {
-	return c.Downloader.CheckHash(ctx, hash)
-}
-
 // Add 添加种子
 func (c *DownloadClient) Add(ctx context.Context, url, savePath string) ([]string, error) {
 	// 解析种子或磁力链接
@@ -74,11 +70,7 @@ func (c *DownloadClient) Add(ctx context.Context, url, savePath string) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	// TODO: 要对拿回来的 做一个 check, 会有很多情况, 比如有 v2但是qb 不认,所以这传回来的应该是个 list
-	// 然后通过一些可能的 check , 来确认到底是哪一个
-	// 5. check hash 拿到 真实的 hash
-	// duid, err := c.Downloader.CheckHash(url)
-
+	// Add 返回候选 hash 列表（可能含 v1 和 v2），后续由上层批量阶段通过 ListTorrents 统一确认真实 hash 与下载状态
 	return hashs, err
 }
 
@@ -102,11 +94,7 @@ func (c *DownloadClient) GetTorrentFiles(ctx context.Context, hash string) ([]st
 	return c.Downloader.GetTorrentFiles(ctx, hash)
 }
 
-func (c *DownloadClient) GetTorrentInfo(ctx context.Context, hash string) (*model.TorrentDownloadInfo, error) {
-	return c.Downloader.GetTorrentInfo(ctx, hash)
-}
-
-// TorrentsInfo 获取种子信息列表
-func (c *DownloadClient) TorrentsInfo(ctx context.Context, statusFilter, category string, tag *string, limit int) ([]map[string]any, error) {
-	return c.Downloader.TorrentsInfo(ctx, statusFilter, category, tag, limit)
+// ListTorrents 批量获取下载器中的种子状态列表
+func (c *DownloadClient) ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error) {
+	return c.Downloader.ListTorrents(ctx)
 }

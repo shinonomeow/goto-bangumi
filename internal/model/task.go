@@ -11,8 +11,7 @@ type TaskPhase int
 
 const (
 	PhaseAdding      TaskPhase = iota // 添加到下载器
-	PhaseChecking                     // 检查下载是否成功添加
-	PhaseDownloading                  // 下载中，等待完成
+	PhaseDownloading                  // 批量检查入列并等待下载完成
 	PhaseRenaming                     // 重命名文件
 	PhaseCompleted                    // 完成
 	PhaseFailed                       // 失败
@@ -34,8 +33,6 @@ func (p TaskPhase) String() string {
 	switch p {
 	case PhaseAdding:
 		return "adding"
-	case PhaseChecking:
-		return "checking"
 	case PhaseDownloading:
 		return "downloading"
 	case PhaseRenaming:

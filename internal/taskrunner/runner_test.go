@@ -118,8 +118,8 @@ func TestTaskStateTracksWorkerLifecycle(t *testing.T) {
 	if state := taskState(task); state != model.TaskStateReady {
 		t.Fatalf("state after worker exit = %v, want ready", state)
 	}
-	if task.CurrentPhase != model.PhaseChecking {
-		t.Fatalf("phase after worker exit = %v, want checking", task.CurrentPhase)
+	if task.CurrentPhase != model.PhaseDownloading {
+		t.Fatalf("phase after worker exit = %v, want downloading", task.CurrentPhase)
 	}
 	runner.Cancel(task.Torrent.Link)
 }
@@ -220,6 +220,203 @@ func TestOldWorkerDoesNotRemoveResubmittedTask(t *testing.T) {
 		t.Fatalf("slot after old worker exit = %p, want new task %p", gotSlot, newTask)
 	}
 	runner.Cancel(newTask.Torrent.Link)
+}
+
+func TestBatchPhaseDebouncesAndAdvancesToNextPhase(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	runner := New(4, 3)
+	runner.batchDebounce = 30 * time.Millisecond
+
+	var batchCalls atomic.Int32
+	var renamed atomic.Int32
+	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+		return PhaseResult{}
+	})
+	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) BatchPhaseResult {
+		batchCalls.Add(1)
+		results := make(map[*model.Task]PhaseResult, len(tasks))
+		for _, tk := range tasks {
+			results[tk] = PhaseResult{}
+		}
+		return BatchPhaseResult{Results: results}
+	})
+	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+		renamed.Add(1)
+		return PhaseResult{}
+	})
+
+	runner.Start(ctx)
+	defer runner.Stop()
+
+	for i := range 3 {
+		runner.Submit(model.NewAddTask(
+			&model.Torrent{Link: fmt.Sprintf("torrent-%d", i), Name: fmt.Sprintf("torrent %d", i)},
+			model.NewBangumi(),
+		))
+	}
+
+	waitUntil(t, 2*time.Second, func() bool {
+		return renamed.Load() == 3
+	})
+	waitUntil(t, time.Second, func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		return len(runner.tasks) == 0 && len(runner.downloadSlots) == 0
+	})
+
+	if got := batchCalls.Load(); got != 1 {
+		t.Fatalf("batchCalls = %d, want 1 (debounced into single batch)", got)
+	}
+}
+
+func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	runner := New(4, 2)
+	runner.batchDebounce = 10 * time.Millisecond
+
+	var batchCalls atomic.Int32
+	var renamed atomic.Int32
+	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+		return PhaseResult{}
+	})
+	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) BatchPhaseResult {
+		call := batchCalls.Add(1)
+		results := make(map[*model.Task]PhaseResult, len(tasks))
+		var poll time.Duration
+		for _, tk := range tasks {
+			if tk.Torrent.Link == "bad-torrent" {
+				results[tk] = PhaseResult{Err: errors.New("offline error")}
+				continue
+			}
+			if call == 1 {
+				results[tk] = PhaseResult{PollAfter: 20 * time.Millisecond}
+				poll = 20 * time.Millisecond
+			} else {
+				results[tk] = PhaseResult{}
+			}
+		}
+		return BatchPhaseResult{Results: results, PollAfter: poll}
+	})
+	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+		renamed.Add(1)
+		return PhaseResult{}
+	})
+
+	runner.Start(ctx)
+	defer runner.Stop()
+
+	badTask := model.NewAddTask(&model.Torrent{Link: "bad-torrent", Name: "bad"}, model.NewBangumi())
+	goodTask := model.NewAddTask(&model.Torrent{Link: "good-torrent", Name: "good"}, model.NewBangumi())
+	runner.Submit(badTask)
+	runner.Submit(goodTask)
+
+	waitUntil(t, 2*time.Second, func() bool {
+		return renamed.Load() == 1
+	})
+	waitUntil(t, time.Second, func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		return len(runner.tasks) == 0 && len(runner.downloadSlots) == 0
+	})
+
+	badTask.Lock()
+	badPhase := badTask.CurrentPhase
+	badState := badTask.State
+	badTask.Unlock()
+	if badPhase != model.PhaseFailed || badState != model.TaskStateCompleted {
+		t.Fatalf("badTask = (phase=%v, state=%v), want (failed, completed)", badPhase, badState)
+	}
+	if batchCalls.Load() < 2 {
+		t.Fatalf("batchCalls = %d, want >= 2", batchCalls.Load())
+	}
+}
+
+func TestBatchPhaseReleasesExpiredDownloadSlot(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	runner := New(4, 1)
+	runner.batchDebounce = 10 * time.Millisecond
+	runner.slotTimeout = 25 * time.Millisecond
+
+	var addedSecond atomic.Bool
+	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+		if task.Torrent.Link == "second" {
+			addedSecond.Store(true)
+		}
+		return PhaseResult{}
+	})
+	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) BatchPhaseResult {
+		return BatchPhaseResult{PollAfter: 15 * time.Millisecond}
+	})
+
+	runner.Start(ctx)
+	defer runner.Stop()
+
+	runner.Submit(model.NewAddTask(&model.Torrent{Link: "first", Name: "first"}, model.NewBangumi()))
+	runner.Submit(model.NewAddTask(&model.Torrent{Link: "second", Name: "second"}, model.NewBangumi()))
+
+	waitUntil(t, 2*time.Second, func() bool {
+		return addedSecond.Load()
+	})
+}
+
+func TestBatchPhaseCancelDuringHandlerDoesNotCorruptResubmittedTask(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	runner := New(2, 2)
+	runner.batchDebounce = 5 * time.Millisecond
+
+	started := make(chan struct{})
+	finish := make(chan struct{})
+	oldTask := model.NewAddTask(&model.Torrent{Link: "torrent", Name: "old"}, model.NewBangumi())
+	oldTask.CurrentPhase = model.PhaseDownloading
+
+	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) BatchPhaseResult {
+		results := make(map[*model.Task]PhaseResult, len(tasks))
+		for _, tk := range tasks {
+			if tk == oldTask {
+				close(started)
+				<-finish
+				results[tk] = PhaseResult{Err: errors.New("stale failure")}
+			} else {
+				results[tk] = PhaseResult{PollAfter: time.Hour}
+			}
+		}
+		return BatchPhaseResult{Results: results, PollAfter: time.Hour}
+	})
+
+	runner.Start(ctx)
+	defer runner.Stop()
+
+	runner.Submit(oldTask)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("batch handler did not start")
+	}
+
+	runner.Cancel("torrent")
+	newTask := model.NewAddTask(&model.Torrent{Link: "torrent", Name: "new"}, model.NewBangumi())
+	newTask.CurrentPhase = model.PhaseDownloading
+	if !runner.Submit(newTask) {
+		t.Fatal("submit replacement task failed")
+	}
+
+	close(finish)
+	time.Sleep(30 * time.Millisecond)
+
+	runner.mu.Lock()
+	got := runner.tasks["torrent"]
+	runner.mu.Unlock()
+	if got != newTask {
+		t.Fatalf("tasks[torrent] = %p, want replacement %p", got, newTask)
+	}
 }
 
 func taskState(task *model.Task) model.TaskState {

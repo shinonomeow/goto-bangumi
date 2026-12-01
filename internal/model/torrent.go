@@ -32,11 +32,25 @@ type Torrent struct {
 	Bangumi *Bangumi `gorm:"foreignKey:BangumiID;references:ID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL"`
 }
 
-// TorrentDownloadInfo 种子下载信息
+// TorrentDownloadStatus 下载器中单个种子的实时状态
+type TorrentDownloadStatus int
+
+const (
+	DownloadStatusUnknown     TorrentDownloadStatus = iota // 未知状态
+	DownloadStatusDownloading                              // 下载中 / 排队 / 校验等未完成态
+	DownloadStatusCompleted                                // 下载完成
+	DownloadStatusError                                    // 下载异常 / 失败
+)
+
+// TorrentDownloadInfo 种子下载信息（各下载器 ListTorrents 返回的统一结构）
 type TorrentDownloadInfo struct {
-	ETA       int    `json:"eta"`
-	SavePath  string `json:"save_path"`
-	Completed int    `json:"completed"`
+	Hash       string                `json:"hash"`
+	InfoHashV1 string                `json:"infohash_v1"` // 可选：BitTorrent v1 hash（qBittorrent 提供）
+	InfoHashV2 string                `json:"infohash_v2"` // 可选：BitTorrent v2 hash（qBittorrent 提供）
+	Name       string                `json:"name"`
+	SavePath   string                `json:"save_path"`
+	Status     TorrentDownloadStatus `json:"status"`
+	ETA        int                   `json:"eta"`
 }
 
 // TorrentUpdate 种子更新信息

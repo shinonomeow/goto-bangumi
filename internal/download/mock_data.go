@@ -4,14 +4,16 @@ import "goto-bangumi/internal/model"
 
 var MockTorrentInfos = map[string]*model.TorrentDownloadInfo{
 	"1317e47882474c771e29ed2271b282fbfb56e7d2": {
-		ETA:       0,
-		SavePath:  "我推的孩子/Season 2",
-		Completed: 1,
+		Hash:     "1317e47882474c771e29ed2271b282fbfb56e7d2",
+		Status:   model.DownloadStatusCompleted,
+		ETA:      0,
+		SavePath: "我推的孩子/Season 2",
 	},
 	"e0a951e431269be7b556101447fbdf9d0842d72f": {
-		ETA:       0,
-		SavePath:  "与游戏中心的少女异文化交流的故事/Season 1",
-		Completed: 1,
+		Hash:     "e0a951e431269be7b556101447fbdf9d0842d72f",
+		Status:   model.DownloadStatusCompleted,
+		ETA:      0,
+		SavePath: "与游戏中心的少女异文化交流的故事/Season 1",
 	},
 }
 

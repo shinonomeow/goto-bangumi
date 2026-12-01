@@ -166,7 +166,7 @@ func TestRename_WithOffset(t *testing.T) {
 	hash := "abc123test"
 	mockDownloader.AddMockTorrent(hash, &model.TorrentDownloadInfo{
 		SavePath:  "转生贵族靠鉴定技能一飞冲天/Season 2",
-		Completed: 1,
+		Status:   model.DownloadStatusCompleted,
 	}, []string{
 		"[ANi] 转生贵族靠鉴定技能一飞冲天 - 14 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4",
 	})
@@ -249,7 +249,7 @@ func TestRename_SkipSameFilename(t *testing.T) {
 	hash := "skip_same_test"
 	mockDownloader.AddMockTorrent(hash, &model.TorrentDownloadInfo{
 		SavePath:  "败犬女主太多了/Season 1",
-		Completed: 1,
+		Status:   model.DownloadStatusCompleted,
 	}, []string{alreadyRenamed})
 
 	r := New(nil, dlClient)
@@ -298,7 +298,7 @@ func TestRename_SkipPoint5(t *testing.T) {
 	hash := "skip_point5_test"
 	mockDownloader.AddMockTorrent(hash, &model.TorrentDownloadInfo{
 		SavePath:  "关于我转生变成史莱姆这档事/Season 3",
-		Completed: 1,
+		Status:   model.DownloadStatusCompleted,
 	}, []string{point5File})
 
 	r := New(nil, dlClient)
@@ -400,7 +400,7 @@ func TestRename_MixedSubGroups(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mockDownloader.AddMockTorrent(tt.hash, &model.TorrentDownloadInfo{
 				SavePath:  tt.bangumi.OfficialTitle + "/Season 1",
-				Completed: 1,
+				Status:   model.DownloadStatusCompleted,
 			}, []string{tt.file})
 
 			r := New(nil, dlClient)

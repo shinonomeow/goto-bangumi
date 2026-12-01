@@ -15,8 +15,7 @@ func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*mode
 	// 从 download 列表中找到对应种子的下载目录信息
 	torrents, err := r.downloader.ListTorrents(ctx)
 	if err != nil {
-		slog.Error("[rename] Failed to list torrents", "name", torrent.Name, "error", err)
-		return nil, err
+		return nil, fmt.Errorf("list torrents for %s: %w", torrent.Name, err)
 	}
 	var downloadInfo *model.TorrentDownloadInfo
 	for _, item := range torrents {
@@ -26,22 +25,19 @@ func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*mode
 		}
 	}
 	if downloadInfo == nil {
-		slog.Error("[rename] Torrent not found in downloader list", "name", torrent.Name, "duid", torrent.DownloadUID)
-		return nil, fmt.Errorf("torrent not found: %s", torrent.DownloadUID)
+		return nil, fmt.Errorf("torrent %s (duid=%s) not found in downloader list", torrent.Name, torrent.DownloadUID)
 	}
 	savePath := downloadInfo.SavePath
 	// 从 savePath 提取出 bangumi 的名字和季度 以及 可能存在的年份 组成为 savePath/BangumiName (Year)/Season \d
 	// 首先提取一个相对路径, 拿到最后的 BangumiName (Year)/Season \d, 以 downloader.SavePath 为基准
 	relativePath, err := filepath.Rel(r.downloader.SavePath, savePath)
 	if err != nil {
-		slog.Error("[rename] Failed to get relative path", "name", torrent.Name, "path", savePath, "error", err)
-		return nil, err
+		return nil, fmt.Errorf("resolve relative path for %s (path=%s): %w", torrent.Name, savePath, err)
 	}
 	pathInfo := parser.ParsePath(relativePath)
 	// 不解析非标准的路径
 	if pathInfo == nil {
-		slog.Error("[rename] Failed to parse path info", "name", torrent.Name, "relativePath", relativePath)
-		return nil, fmt.Errorf("failed to parse path info")
+		return nil, fmt.Errorf("parse path info failed for %s (relativePath=%s)", torrent.Name, relativePath)
 	}
 	// 去数据库中查找 bangumi 信息
 	var bangumi *model.Bangumi

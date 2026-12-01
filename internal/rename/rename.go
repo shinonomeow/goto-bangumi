@@ -51,11 +51,13 @@ func (r *Renamer) Rename(ctx context.Context, torrent *model.Torrent, bangumi *m
 		var err error
 		bangumi, err = r.getBangumi(ctx, torrent)
 		if err != nil {
+			slog.Error("[rename] Failed to resolve bangumi info", "name", torrent.Name, "error", err)
 			return
 		}
 	}
 	fileList, err := r.downloader.GetTorrentFiles(ctx, torrent.DownloadUID)
 	if err != nil {
+		slog.Error("[rename] Failed to get torrent files", "name", torrent.Name, "duid", torrent.DownloadUID, "error", err)
 		return
 	}
 

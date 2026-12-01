@@ -133,8 +133,7 @@ func (db *DB) CheckNewTorrents(ctx context.Context, torrents []*model.Torrent) (
 	for _, torrent := range torrents {
 		existing, err := db.GetTorrentByURL(ctx, torrent.Link)
 		if err != nil && err != gorm.ErrRecordNotFound {
-			slog.Error("[CheckNewTorrents]检查种子是否存在失败", "URL", torrent.Link, "error", err)
-			return nil, err
+			return nil, fmt.Errorf("check torrent exists (link=%s): %w", torrent.Link, err)
 		}
 		// 不存在的种子
 		if existing == nil {

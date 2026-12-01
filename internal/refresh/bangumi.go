@@ -36,7 +36,11 @@ func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torren
 		return nil
 	}
 	slog.Debug("[getTorrents]从 RSS 获取种子列表", "URL", url, "数量", len(torrents))
-	newTorrents, _ := r.db.CheckNewTorrents(ctx, torrents)
+	newTorrents, err := r.db.CheckNewTorrents(ctx, torrents)
+	if err != nil {
+		slog.Error("[getTorrents]检查新种子失败", "URL", url, "error", err)
+		return nil
+	}
 	return newTorrents
 }
 

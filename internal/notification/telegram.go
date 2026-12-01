@@ -3,7 +3,6 @@ package notification
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
@@ -34,19 +33,10 @@ func (t *TelegramNotifier) Send(ctx context.Context, message *Message) error {
 		return fmt.Errorf("message cannot be nil")
 	}
 
-	var err error
 	if len(message.Image) > 0 {
-		err = t.sendPhoto(ctx, message.Text, message.Image)
-	} else {
-		err = t.sendText(ctx, message.Text)
+		return t.sendPhoto(ctx, message.Text, message.Image)
 	}
-
-	if err != nil {
-		slog.Error("[Telegram] Failed to send notification", "error", err)
-		return err
-	}
-
-	return nil
+	return t.sendText(ctx, message.Text)
 }
 
 func (t *TelegramNotifier) sendPhoto(ctx context.Context, text string, photo []byte) error {

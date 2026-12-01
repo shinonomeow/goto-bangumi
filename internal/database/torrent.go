@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"goto-bangumi/internal/model"
@@ -26,38 +27,38 @@ func (db *DB) CreateTorrent(ctx context.Context, torrent *model.Torrent) error {
 // AddTorrentDownload 种子标记为已下载
 func (db *DB) AddTorrentDownload(ctx context.Context, link string) error {
 	t := model.Torrent{}
-	err := db.WithContext(ctx).Where("link = ?", link).First(&t).Error
-	if err != nil {
-		slog.Error("[database] 标记种子已下载失败，未找到种子", "link", link, "error", err)
-		return err
+	if err := db.WithContext(ctx).Where("link = ?", link).First(&t).Error; err != nil {
+		return fmt.Errorf("mark torrent downloaded (link=%s): %w", link, err)
 	}
 	t.Downloaded = model.DownloadDone
-	err = db.WithContext(ctx).Save(&t).Error
-	return err
+	if err := db.WithContext(ctx).Save(&t).Error; err != nil {
+		return fmt.Errorf("save torrent downloaded (link=%s): %w", link, err)
+	}
+	return nil
 }
 
 func (db *DB) AddTorrentError(ctx context.Context, link string) error {
 	t := model.Torrent{}
-	err := db.WithContext(ctx).Where("link = ?", link).First(&t).Error
-	if err != nil {
-		slog.Error("[database] 标记种子下载出错失败，未找到种子", "link", link, "error", err)
-		return err
+	if err := db.WithContext(ctx).Where("link = ?", link).First(&t).Error; err != nil {
+		return fmt.Errorf("mark torrent error (link=%s): %w", link, err)
 	}
 	t.Downloaded = model.DownloadError
-	err = db.WithContext(ctx).Save(&t).Error
-	return err
+	if err := db.WithContext(ctx).Save(&t).Error; err != nil {
+		return fmt.Errorf("save torrent error (link=%s): %w", link, err)
+	}
+	return nil
 }
 
 func (db *DB) TorrentRenamed(ctx context.Context, link string) error {
 	t := model.Torrent{}
-	err := db.WithContext(ctx).Where("link = ?", link).First(&t).Error
-	if err != nil {
-		slog.Error("[database] 标记种子已重命名失败，未找到种子", "link", link, "error", err)
-		return err
+	if err := db.WithContext(ctx).Where("link = ?", link).First(&t).Error; err != nil {
+		return fmt.Errorf("mark torrent renamed (link=%s): %w", link, err)
 	}
 	t.Renamed = true
-	err = db.WithContext(ctx).Save(&t).Error
-	return err
+	if err := db.WithContext(ctx).Save(&t).Error; err != nil {
+		return fmt.Errorf("save torrent renamed (link=%s): %w", link, err)
+	}
+	return nil
 }
 
 // DeleteTorrent 删除种子
@@ -68,14 +69,14 @@ func (db *DB) DeleteTorrent(ctx context.Context, link string) error {
 // AddTorrentDUID 为种子添加下载 UID
 func (db *DB) AddTorrentDUID(ctx context.Context, link string, guid string) error {
 	t := model.Torrent{}
-	err := db.WithContext(ctx).Where("link = ?", link).First(&t).Error
-	if err != nil {
-		slog.Error("[database] 添加种子 UID 失败，未找到种子", "link", link, "error", err)
-		return err
+	if err := db.WithContext(ctx).Where("link = ?", link).First(&t).Error; err != nil {
+		return fmt.Errorf("add torrent duid (link=%s): %w", link, err)
 	}
 	t.DownloadUID = guid
 	// 标记为已发送到下载器
 	t.Downloaded = model.DownloadSending
-	err = db.WithContext(ctx).Save(&t).Error
-	return err
+	if err := db.WithContext(ctx).Save(&t).Error; err != nil {
+		return fmt.Errorf("save torrent duid (link=%s): %w", link, err)
+	}
+	return nil
 }

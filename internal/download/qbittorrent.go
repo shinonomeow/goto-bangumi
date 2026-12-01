@@ -243,8 +243,7 @@ func (d *QBittorrentDownloader) Rename(ctx context.Context, torrentHash, oldPath
 	if err != nil {
 		// 409 表示文件已存在
 		if apperrors.GetStatusCode(err) == http.StatusConflict {
-			slog.Error("[qBittorrent] 重命名错误，文件已存在", "oldPath", oldPath, "newPath", newPath)
-			return fmt.Errorf("文件已存在")
+			return fmt.Errorf("[qBittorrent] 重命名失败，文件已存在 (%s -> %s)", oldPath, newPath)
 		}
 		return classifyQBError("重命名", err)
 	}

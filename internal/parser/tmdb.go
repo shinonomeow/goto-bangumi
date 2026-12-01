@@ -173,7 +173,7 @@ func (p *TMDBParser) TMDBParse(ctx context.Context, title string, language strin
 	contents, err := p.TMDBSearch(ctx, title)
 	if err != nil {
 		if apperrors.GetStatusCode(err) == 401 {
-			slog.Error("[TMDB] Unauthorized: Invalid API key")
+			return nil, fmt.Errorf("TMDB unauthorized (invalid API key): %w", err)
 		}
 		return nil, err
 	}

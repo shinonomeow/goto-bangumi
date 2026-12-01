@@ -1,4 +1,4 @@
-package downloader
+package download
 
 import (
 	"context"
@@ -81,28 +81,18 @@ func (d *MockDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo
 		queryCount: 0,
 	}
 
-	hashes := make([]string, 0, 2)
-	if torrentInfo.InfoHashV1 != "" {
-		mt.hash = torrentInfo.InfoHashV1
-		d.torrents[torrentInfo.InfoHashV1] = mt
-		hashes = append(hashes, torrentInfo.InfoHashV1)
-	}
-	if torrentInfo.InfoHashV2 != "" {
-		v2Hash := torrentInfo.InfoHashV2
-		if len(v2Hash) > 40 {
-			v2Hash = v2Hash[:40]
-		}
+	hashes := extractHashes(torrentInfo)
+	for _, h := range hashes {
 		if mt.hash == "" {
-			mt.hash = v2Hash
+			mt.hash = h
 		}
-		d.torrents[v2Hash] = mt // 同一个对象
-		hashes = append(hashes, v2Hash)
+		d.torrents[h] = mt // v1 和 v2 指向同一个对象
 	}
 	return hashes, nil
 }
 
 // Delete 删除种子
-func (d *MockDownloader) Delete(ctx context.Context, hashes []string) (bool, error) {
+func (d *MockDownloader) Delete(ctx context.Context, hashes []string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, h := range hashes {
@@ -115,7 +105,7 @@ func (d *MockDownloader) Delete(ctx context.Context, hashes []string) (bool, err
 			}
 		}
 	}
-	return true, nil
+	return nil
 }
 
 // GetTorrentInfo 获取单个种子详细信息，自动推进下载进度
@@ -215,13 +205,13 @@ func (d *MockDownloader) CheckHash(ctx context.Context, hash string) (string, er
 }
 
 // Rename 重命名种子文件
-func (d *MockDownloader) Rename(ctx context.Context, torrentHash, oldPath, newPath string) (bool, error) {
+func (d *MockDownloader) Rename(ctx context.Context, torrentHash, oldPath, newPath string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	mt, ok := d.torrents[torrentHash]
 	if !ok {
-		return true, nil
+		return nil
 	}
 	for i, f := range mt.files {
 		if f == oldPath {
@@ -229,11 +219,11 @@ func (d *MockDownloader) Rename(ctx context.Context, torrentHash, oldPath, newPa
 			break
 		}
 	}
-	return true, nil
+	return nil
 }
 
 // Move 移动种子到新位置
-func (d *MockDownloader) Move(ctx context.Context, hashes []string, newLocation string) (bool, error) {
+func (d *MockDownloader) Move(ctx context.Context, hashes []string, newLocation string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -242,7 +232,7 @@ func (d *MockDownloader) Move(ctx context.Context, hashes []string, newLocation 
 			mt.info.SavePath = newLocation
 		}
 	}
-	return true, nil
+	return nil
 }
 
 // AddMockTorrent 手动添加测试种子数据

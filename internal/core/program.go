@@ -63,7 +63,10 @@ func InitProgram(ctx context.Context) *Program {
 	rename.Init(&cfg.Rename)
 
 	downloader := download.NewDownloadClient()
-	downloader.Init(&cfg.Downloader)
+	if err := downloader.Init(&cfg.Downloader); err != nil {
+		slog.Error("[program] 初始化下载器失败", "error", err)
+		panic(err)
+	}
 
 	return &Program{db: db, downloader: downloader}
 }

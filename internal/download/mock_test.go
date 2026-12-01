@@ -1,4 +1,4 @@
-package downloader
+package download
 
 import (
 	"context"
@@ -132,9 +132,8 @@ func TestMockDownloader_DeleteAndCheckHash(t *testing.T) {
 		t.Errorf("CheckHash = %q, want %q", got, hash)
 	}
 
-	ok, err := d.Delete(ctx, []string{hash})
-	if err != nil || !ok {
-		t.Fatalf("Delete failed: ok=%v, err=%v", ok, err)
+	if err := d.Delete(ctx, []string{hash}); err != nil {
+		t.Fatalf("Delete failed: err=%v", err)
 	}
 
 	_, err = d.CheckHash(ctx, hash)
@@ -162,9 +161,8 @@ func TestMockDownloader_RenameAndMove(t *testing.T) {
 		t.Fatalf("initial files = %v, want [\"[Mock] Rename Test.mp4\"]", files)
 	}
 
-	ok, err := d.Rename(ctx, hash, "[Mock] Rename Test.mp4", "Rename Test - S01E01.mp4")
-	if err != nil || !ok {
-		t.Fatalf("Rename failed: ok=%v, err=%v", ok, err)
+	if err := d.Rename(ctx, hash, "[Mock] Rename Test.mp4", "Rename Test - S01E01.mp4"); err != nil {
+		t.Fatalf("Rename failed: err=%v", err)
 	}
 
 	files, _ = d.GetTorrentFiles(ctx, hash)
@@ -172,9 +170,8 @@ func TestMockDownloader_RenameAndMove(t *testing.T) {
 		t.Errorf("after rename: files[0] = %q, want %q", files[0], "Rename Test - S01E01.mp4")
 	}
 
-	ok, err = d.Move(ctx, []string{hash}, "/downloads/moved")
-	if err != nil || !ok {
-		t.Fatalf("Move failed: ok=%v, err=%v", ok, err)
+	if err := d.Move(ctx, []string{hash}, "/downloads/moved"); err != nil {
+		t.Fatalf("Move failed: err=%v", err)
 	}
 
 	for i := 0; i < 3; i++ {
@@ -316,9 +313,8 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 	// 7. Rename
 	oldName := files[0]
 	newName := "Lifecycle Test - S01E01.mp4"
-	ok, err := d.Rename(ctx, hash, oldName, newName)
-	if err != nil || !ok {
-		t.Fatalf("Rename failed: ok=%v, err=%v", ok, err)
+	if err := d.Rename(ctx, hash, oldName, newName); err != nil {
+		t.Fatalf("Rename failed: err=%v", err)
 	}
 	files, _ = d.GetTorrentFiles(ctx, hash)
 	if files[0] != newName {
@@ -326,9 +322,8 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 	}
 
 	// 8. Move
-	ok, err = d.Move(ctx, []string{hash}, "/downloads/final")
-	if err != nil || !ok {
-		t.Fatalf("Move failed: ok=%v, err=%v", ok, err)
+	if err := d.Move(ctx, []string{hash}, "/downloads/final"); err != nil {
+		t.Fatalf("Move failed: err=%v", err)
 	}
 	info, _ = d.GetTorrentInfo(ctx, hash)
 	if info.SavePath != "/downloads/final" {
@@ -352,9 +347,8 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 	}
 
 	// 10. Delete
-	ok, err = d.Delete(ctx, []string{hash})
-	if err != nil || !ok {
-		t.Fatalf("Delete failed: ok=%v, err=%v", ok, err)
+	if err := d.Delete(ctx, []string{hash}); err != nil {
+		t.Fatalf("Delete failed: err=%v", err)
 	}
 	_, err = d.CheckHash(ctx, hash)
 	if err == nil {
@@ -395,21 +389,13 @@ func TestMockDownloader_NonExistentHash(t *testing.T) {
 	}
 
 	// Rename 对不存在的 hash 不报错
-	ok, err := d.Rename(ctx, fakeHash, "old", "new")
-	if err != nil {
+	if err := d.Rename(ctx, fakeHash, "old", "new"); err != nil {
 		t.Errorf("Rename error: %v", err)
-	}
-	if !ok {
-		t.Error("Rename should return true even for non-existent hash")
 	}
 
 	// Delete 对不存在的 hash 不报错
-	ok, err = d.Delete(ctx, []string{fakeHash})
-	if err != nil {
+	if err := d.Delete(ctx, []string{fakeHash}); err != nil {
 		t.Errorf("Delete error: %v", err)
-	}
-	if !ok {
-		t.Error("Delete should return true even for non-existent hash")
 	}
 }
 

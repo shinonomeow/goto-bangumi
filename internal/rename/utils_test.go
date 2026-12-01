@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"goto-bangumi/internal/download"
-	"goto-bangumi/internal/download/downloader"
 	"goto-bangumi/internal/model"
 )
 
@@ -221,7 +220,7 @@ func TestGenPath_NegativeOffset(t *testing.T) {
 
 func TestGetBangumi(t *testing.T) {
 	// 初始化 MockDownloader
-	mockDownloader := downloader.NewMockDownloader()
+	mockDownloader := download.NewMockDownloader()
 	mockConfig := &model.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",

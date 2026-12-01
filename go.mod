@@ -6,7 +6,6 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/anacrolix/torrent v1.59.1
 	github.com/glebarez/sqlite v1.11.0
-	github.com/go-resty/resty/v2 v2.16.5
 	github.com/ilyakaznacheev/cleanenv v1.5.0
 	github.com/shinonomeow/AniTitleParser v0.0.0-20261201054550-5875ea12b257
 	golang.org/x/net v0.51.0

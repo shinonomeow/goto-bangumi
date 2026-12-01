@@ -1,4 +1,4 @@
-package downloader
+package download
 
 import (
 	"context"
@@ -32,10 +32,10 @@ type BaseDownloader interface {
 	TorrentsInfo(ctx context.Context, statusFilter, category string, tag *string, limit int) ([]map[string]any, error)
 
 	// Rename 重命名种子文件
-	Rename(ctx context.Context, torrentHash, oldPath, newPath string) (bool, error)
+	Rename(ctx context.Context, torrentHash, oldPath, newPath string) error
 
 	// Move 移动种子到新位置
-	Move(ctx context.Context, hashes []string, newLocation string) (bool, error)
+	Move(ctx context.Context, hashes []string, newLocation string) error
 
 	// Add 添加种子
 	Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) ([]string, error)
@@ -44,27 +44,38 @@ type BaseDownloader interface {
 	CheckHash(ctx context.Context, hash string) (string, error)
 
 	// Delete 删除种子
-	Delete(ctx context.Context, hashes []string) (bool, error)
+	Delete(ctx context.Context, hashes []string) error
 }
 
 // NewDownloader 创建下载器实例
 // 根据 downloaderType 动态选择具体的下载器实现
-// 支持的类型: "qbittorrent", "qb"
+// 支持的类型: "qbittorrent", "qb", "clouddrive", "clouddrive2", "mock"
 func NewDownloader(downloaderType string) BaseDownloader {
-
-	var d BaseDownloader
-
-	// 根据类型选择具体的下载器实现
 	switch strings.ToLower(downloaderType) {
-	case "qbittorrent":
-		d = NewQBittorrentDownloader()
+	case "qbittorrent", "qb":
+		return NewQBittorrentDownloader()
 	case "mock":
-		d = NewMockDownloader()
+		return NewMockDownloader()
 	case "clouddrive", "clouddrive2":
-		d = NewCloudDriveDownloader()
+		return NewCloudDriveDownloader()
 	default:
 		slog.Warn("未知的下载器类型，使用默认的 qBittorrent 下载器", "type", downloaderType)
 		return NewQBittorrentDownloader()
 	}
-	return d
+}
+
+// extractHashes 从 TorrentInfo 提取 v1 和 v2（截取前 40 位）info hash 列表。
+func extractHashes(info *model.TorrentInfo) []string {
+	hashes := make([]string, 0, 2)
+	if info.InfoHashV1 != "" {
+		hashes = append(hashes, info.InfoHashV1)
+	}
+	if info.InfoHashV2 != "" {
+		v2 := info.InfoHashV2
+		if len(v2) > 40 {
+			v2 = v2[:40]
+		}
+		hashes = append(hashes, v2)
+	}
+	return hashes
 }

@@ -8,12 +8,11 @@ import (
 
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/download"
-	"goto-bangumi/internal/download/downloader"
 	"goto-bangumi/internal/model"
 )
 
 type checkNetworkErrorDownloader struct {
-	downloader.BaseDownloader
+	download.BaseDownloader
 }
 
 func (d *checkNetworkErrorDownloader) CheckHash(context.Context, string) (string, error) {

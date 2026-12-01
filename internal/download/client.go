@@ -1,4 +1,4 @@
-// Package download 提供下载客户端，转发下载器操作
+// Package download 提供下载客户端及各下载器实现（qBittorrent / CloudDrive / Alist / Mock）
 package download
 
 import (
@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"strings"
 
-	"goto-bangumi/internal/download/downloader"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
 )
 
 // DownloadClient 下载客户端
 type DownloadClient struct {
-	Downloader     downloader.BaseDownloader
+	Downloader     BaseDownloader
 	SavePath       string
 	downloaderType string
 }
@@ -23,16 +22,15 @@ func NewDownloadClient() *DownloadClient {
 	return &DownloadClient{}
 }
 
-func (c *DownloadClient) Init(config *model.DownloaderConfig) {
+func (c *DownloadClient) Init(config *model.DownloaderConfig) error {
 	c.SavePath = config.SavePath
 
 	downloaderType := strings.ToLower(config.Type)
-	if c.downloaderType != downloaderType {
+	if c.downloaderType != downloaderType || c.Downloader == nil {
 		c.downloaderType = downloaderType
-		dl := downloader.NewDownloader(c.downloaderType)
-		c.Downloader = dl
+		c.Downloader = NewDownloader(c.downloaderType)
 	}
-	c.Downloader.Init(config)
+	return c.Downloader.Init(config)
 }
 
 // CheckConnection 启动时检查下载器的连通性和 token, 并刷新下载器信息
@@ -86,20 +84,17 @@ func (c *DownloadClient) Add(ctx context.Context, url, savePath string) ([]strin
 
 // Delete 删除种子
 func (c *DownloadClient) Delete(ctx context.Context, hashes []string) error {
-	_, err := c.Downloader.Delete(ctx, hashes)
-	return err
+	return c.Downloader.Delete(ctx, hashes)
 }
 
 // Rename 重命名种子文件
 func (c *DownloadClient) Rename(ctx context.Context, hash, oldPath, newPath string) error {
-	_, err := c.Downloader.Rename(ctx, hash, oldPath, newPath)
-	return err
+	return c.Downloader.Rename(ctx, hash, oldPath, newPath)
 }
 
 // Move 移动种子
 func (c *DownloadClient) Move(ctx context.Context, hashes []string, location string) error {
-	_, err := c.Downloader.Move(ctx, hashes, location)
-	return err
+	return c.Downloader.Move(ctx, hashes, location)
 }
 
 // GetTorrentFiles 获取种子文件列表

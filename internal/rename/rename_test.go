@@ -6,13 +6,12 @@ import (
 	"testing"
 
 	"goto-bangumi/internal/download"
-	"goto-bangumi/internal/download/downloader"
 	"goto-bangumi/internal/model"
 )
 
 // setupMockClient 创建用于测试的 mock download client
 func setupMockClient() *download.DownloadClient {
-	mockDownloader := downloader.NewMockDownloader()
+	mockDownloader := download.NewMockDownloader()
 	mockConfig := &model.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
@@ -152,7 +151,7 @@ func TestRename_WithOffset(t *testing.T) {
 	})
 
 	// 手动设置 mock 数据
-	mockDownloader := downloader.NewMockDownloader()
+	mockDownloader := download.NewMockDownloader()
 	mockConfig := &model.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
@@ -234,7 +233,7 @@ func TestRename_SkipSameFilename(t *testing.T) {
 		Group: false,
 	})
 
-	mockDownloader := downloader.NewMockDownloader()
+	mockDownloader := download.NewMockDownloader()
 	mockConfig := &model.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
@@ -284,7 +283,7 @@ func TestRename_SkipPoint5(t *testing.T) {
 		Group: false,
 	})
 
-	mockDownloader := downloader.NewMockDownloader()
+	mockDownloader := download.NewMockDownloader()
 	mockConfig := &model.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
@@ -332,7 +331,7 @@ func TestRename_MixedSubGroups(t *testing.T) {
 		Group: true,
 	})
 
-	mockDownloader := downloader.NewMockDownloader()
+	mockDownloader := download.NewMockDownloader()
 	mockConfig := &model.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",

@@ -21,3 +21,7 @@
 - **数据库 `internal/database`**：基于 SQLite + GORM 管理 RSS、番剧与种子记录。
 - **配置 `internal/conf`**：读取与持久化 TOML 配置（`./config/config.toml`）。
 - **日志 `internal/logger`**：基于 `slog` 与 `lumberjack` 记录日志，支持等级调整与文件轮转。
+
+## 参考文档
+
+- [CloudDrive2 (115open) API 实测记录与选型结论](./02-clouddrive2-api.md)

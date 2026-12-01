@@ -9,9 +9,9 @@ import (
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
-	"goto-bangumi/internal/network"
 	"goto-bangumi/internal/notification"
 	"goto-bangumi/internal/parser"
+	"goto-bangumi/internal/poster"
 )
 
 // Rename renames (moves) oldpath to newpath.
@@ -90,7 +90,7 @@ func (r *Renamer) Rename(ctx context.Context, torrent *model.Torrent, bangumi *m
 
 		var image []byte
 		if bangumi.PosterLink != "" {
-			image, err = network.LoadImage(ctx, bangumi.PosterLink)
+			image, err = poster.Load(ctx, bangumi.PosterLink)
 			if err != nil {
 				slog.Error("[rename] Failed to download poster", "error", err)
 			}

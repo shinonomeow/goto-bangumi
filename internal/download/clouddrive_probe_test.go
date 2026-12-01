@@ -20,12 +20,25 @@ import (
 
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
 )
+
+// cloudPathFromPath 提取云盘根路径段，如 "/115open/dir" -> "/115open"。
+func cloudPathFromPath(p string) string {
+	p = cleanCloudPath(p)
+	if p == "" || p == "/" {
+		return ""
+	}
+	if idx := strings.IndexByte(p[1:], '/'); idx >= 0 {
+		return p[:idx+1]
+	}
+	return p
+}
 
 // probeEnv 封装 115Open + CloudDrive2 实测探针的公共连接、鉴权、限流与沙箱清理。
 //
@@ -1255,21 +1268,30 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 	}
 	t.Logf("[5. GetTorrentFiles] 找到 %d 个文件: %v", len(files), files)
 
-	// 6. Rename 重命名视频文件
+	// 6. Rename 重命名视频文件（115open 单文件外壳目录应自动拍平到季目录并清理空外壳）
 	oldPath := files[0]
+	oldDir := path.Dir(oldPath)
+	targetDir := dl.taskFolderFor(trueHash)
 	newFileName := "SPY x FAMILY S03E41.mkv"
 	if err := dl.Rename(ctx, trueHash, oldPath, newFileName); err != nil {
 		t.Fatalf("Rename(%s -> %s) 失败: %v", oldPath, newFileName, err)
 	}
-	renamedPath := path.Join(path.Dir(oldPath), newFileName)
+	renamedPath := path.Join(targetDir, newFileName)
 	t.Logf("[6. Rename] 成功: %s -> %s", oldPath, renamedPath)
 
-	// 验证改名后的文件确实存在
+	// 验证改名并拍平后的文件确实存在
 	f, err := dl.findFileByPath(ctx, renamedPath)
 	if err != nil {
 		t.Fatalf("改名后 FindFileByPath(%s) 失败: %v", renamedPath, err)
 	}
 	t.Logf("[6. Verify] FindFileByPath 命中: fullPath=%s size=%d", f.GetFullPathName(), f.GetSize())
+
+	// 若原本在 115 外壳目录下，验证空外壳目录已清理
+	if oldDir != targetDir {
+		if _, err := dl.findFileByPath(ctx, oldDir); status.Code(err) != codes.NotFound {
+			t.Errorf("预期空外壳目录 %s 已被清理（NotFound），实际 err=%v", oldDir, err)
+		}
+	}
 
 	// 7. Move 移动到不存在的目标媒体子目录（验证自动建目录 + MoveFile）
 	mediaDest := path.Join(sandbox, "Media/SPY x FAMILY/Season 3")

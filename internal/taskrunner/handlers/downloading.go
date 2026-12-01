@@ -53,6 +53,9 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 		byHash := buildTorrentIndex(torrents)
 
 		for _, task := range tasks {
+			if ctx.Err() != nil {
+				return results
+			}
 			if task.Ctx != nil && task.Ctx.Err() != nil {
 				continue
 			}

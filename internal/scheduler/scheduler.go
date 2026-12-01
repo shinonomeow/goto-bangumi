@@ -3,6 +3,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -22,38 +23,14 @@ type Task interface {
 
 // Scheduler 调度器
 type Scheduler struct {
-	tasks  []Task
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	tasks []Task
 }
 
-var (
-	globalScheduler *Scheduler
-	once            sync.Once
-)
-
-// NewScheduler 创建新的调度器
-func NewScheduler(ctx context.Context) *Scheduler {
-	ctx, cancel := context.WithCancel(ctx)
+// New 创建新的调度器
+func New() *Scheduler {
 	return &Scheduler{
-		tasks:  make([]Task, 0),
-		ctx:    ctx,
-		cancel: cancel,
+		tasks: make([]Task, 0),
 	}
-}
-
-// GetScheduler 获取全局调度器实例
-func GetScheduler() *Scheduler {
-	return globalScheduler
-}
-
-// InitScheduler 初始化全局调度器
-func InitScheduler(ctx context.Context) {
-	once.Do(func() {
-		globalScheduler = NewScheduler(ctx)
-		slog.Info("调度器初始化成功")
-	})
 }
 
 // AddTask 添加任务
@@ -66,8 +43,8 @@ func (s *Scheduler) AddTask(task Task) {
 	}
 }
 
-// Start 启动调度器
-func (s *Scheduler) Start() {
+// Run 启动调度器并阻塞运行，直到 ctx 被取消且所有正在执行的定时任务退出
+func (s *Scheduler) Run(ctx context.Context) {
 	if len(s.tasks) == 0 {
 		slog.Warn("没有可执行的定时任务")
 		return
@@ -75,44 +52,48 @@ func (s *Scheduler) Start() {
 
 	slog.Info("启动调度器", "任务数量", len(s.tasks))
 
+	var wg sync.WaitGroup
 	for _, task := range s.tasks {
-		s.wg.Add(1)
-		go s.runTask(task)
+		wg.Go(func() {
+			s.runTask(ctx, task)
+		})
 	}
+	wg.Wait()
+	slog.Info("调度器已停止")
 }
 
 // runTask 运行单个任务
-func (s *Scheduler) runTask(task Task) {
-	defer s.wg.Done()
-
+func (s *Scheduler) runTask(ctx context.Context, task Task) {
 	ticker := time.NewTicker(task.Interval())
 	defer ticker.Stop()
 
 	// 首次立即执行一次
-	slog.Debug("执行定时任务", "任务名称", task.Name())
-	if err := task.Run(s.ctx); err != nil {
-		slog.Error("定时任务执行失败", "任务名称", task.Name(), "错误", err)
+	if ctx.Err() == nil {
+		slog.Debug("执行定时任务", "任务名称", task.Name())
+		if err := task.Run(ctx); err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				slog.Info("定时任务已停止", "任务名称", task.Name())
+				return
+			}
+			slog.Error("定时任务执行失败", "任务名称", task.Name(), "错误", err)
+		}
 	}
 
 	// 定时执行
 	for {
 		select {
-		case <-s.ctx.Done():
+		case <-ctx.Done():
 			slog.Info("定时任务已停止", "任务名称", task.Name())
 			return
 		case <-ticker.C:
 			slog.Info("执行定时任务", "任务名称", task.Name())
-			if err := task.Run(s.ctx); err != nil {
+			if err := task.Run(ctx); err != nil {
+				if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+					slog.Info("定时任务已停止", "任务名称", task.Name())
+					return
+				}
 				slog.Error("定时任务执行失败", "任务名称", task.Name(), "错误", err)
 			}
 		}
 	}
-}
-
-// Stop 停止调度器
-func (s *Scheduler) Stop() {
-	slog.Info("正在停止调度器...")
-	s.cancel()
-	s.wg.Wait()
-	slog.Info("调度器已停止")
 }

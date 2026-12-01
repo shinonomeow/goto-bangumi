@@ -4,6 +4,7 @@ package download
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"goto-bangumi/internal/model"
@@ -27,10 +28,24 @@ func (c *DownloadClient) Init(config *model.DownloaderConfig) error {
 
 	downloaderType := strings.ToLower(config.Type)
 	if c.downloaderType != downloaderType || c.Downloader == nil {
+		if closer, ok := c.Downloader.(io.Closer); ok {
+			_ = closer.Close()
+		}
 		c.downloaderType = downloaderType
 		c.Downloader = NewDownloader(c.downloaderType)
 	}
 	return c.Downloader.Init(config)
+}
+
+// Close 释放底层下载器持有的资源（如 gRPC 连接）。
+func (c *DownloadClient) Close() error {
+	if c == nil || c.Downloader == nil {
+		return nil
+	}
+	if closer, ok := c.Downloader.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
 }
 
 // CheckConnection 启动时检查下载器的连通性和 token, 并刷新下载器信息

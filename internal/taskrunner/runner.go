@@ -2,6 +2,7 @@ package taskrunner
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -44,6 +45,10 @@ Running: worker 或 batchLoop 正在执行 handler
 Completed: 已结束，不再调度
 */
 
+type pollTimerEntry struct {
+	timer *time.Timer
+}
+
 // TaskRunner 任务执行器
 type TaskRunner struct {
 	handlers      map[model.TaskPhase]PhaseFunc
@@ -51,10 +56,12 @@ type TaskRunner struct {
 	batchSignals  map[model.TaskPhase]chan struct{}
 	batchDebounce time.Duration
 
-	// 保护 tasks 和 downloadSlots。
+	// 保护 tasks、downloadSlots、pollTimers 和 closed。
 	// 同时需要锁 Task 时，固定先获取 mu，再获取 task.Mutex。
-	mu    sync.Mutex
-	tasks map[string]*model.Task
+	mu         sync.Mutex
+	tasks      map[string]*model.Task
+	pollTimers map[*model.Task]*pollTimerEntry
+	closed     bool
 
 	// channel 信号量：len = 当前运行数，cap = 上限
 	runningSem chan struct{}
@@ -67,7 +74,6 @@ type TaskRunner struct {
 	// 控制
 	signal chan struct{} // buffer 1，唤醒 scheduler
 	wg     sync.WaitGroup
-	cancel context.CancelFunc
 }
 
 // New 创建任务执行器。
@@ -80,6 +86,7 @@ func New(maxConcurrency, maxDownload int) *TaskRunner {
 		batchSignals:  make(map[model.TaskPhase]chan struct{}),
 		batchDebounce: 2 * time.Second,
 		tasks:         make(map[string]*model.Task),
+		pollTimers:    make(map[*model.Task]*pollTimerEntry),
 		runningSem:    make(chan struct{}, maxConcurrency),
 		maxDownload:   maxDownload,
 		downloadSlots: make(map[string]*model.Task),
@@ -139,6 +146,11 @@ func (r *TaskRunner) holdingSlotLocked(task *model.Task) bool {
 // Submit 提交任务
 func (r *TaskRunner) Submit(task *model.Task) bool {
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		slog.Debug("[taskrunner] 执行器已关闭，忽略新任务", "link", task.Torrent.Link)
+		return false
+	}
 	link := task.Torrent.Link
 
 	if _, exists := r.tasks[link]; exists {
@@ -188,9 +200,13 @@ func (r *TaskRunner) Cancel(link string) {
 	r.notify()
 }
 
-// Start 启动 scheduler 及各批量阶段轮询循环
-func (r *TaskRunner) Start(ctx context.Context) {
-	ctx, r.cancel = context.WithCancel(ctx)
+// Run 启动 scheduler 及各批量阶段轮询循环并阻塞运行，
+// 直到 ctx 被取消后取消所有在途任务、停止等待定时器并等待全部协程退出。
+func (r *TaskRunner) Run(ctx context.Context) {
+	r.mu.Lock()
+	r.closed = false
+	r.mu.Unlock()
+
 	r.wg.Go(func() {
 		r.scheduler(ctx)
 	})
@@ -200,12 +216,34 @@ func (r *TaskRunner) Start(ctx context.Context) {
 			r.batchLoop(ctx, phase, handler, sig)
 		})
 	}
+
+	<-ctx.Done()
+	r.shutdown()
+	r.wg.Wait()
+	slog.Info("[taskrunner] 任务执行器已停止")
 }
 
-// Stop 关闭所有任务
-func (r *TaskRunner) Stop() {
-	r.cancel()
-	r.wg.Wait()
+// shutdown 标记执行器关闭，停止所有延迟轮询定时器，并取消全部在途任务上下文。
+func (r *TaskRunner) shutdown() {
+	r.mu.Lock()
+	r.closed = true
+	for task, entry := range r.pollTimers {
+		entry.timer.Stop()
+		delete(r.pollTimers, task)
+	}
+	cancels := make([]context.CancelFunc, 0, len(r.tasks))
+	for _, task := range r.tasks {
+		task.Lock()
+		if task.CancelFunc != nil {
+			cancels = append(cancels, task.CancelFunc)
+		}
+		task.Unlock()
+	}
+	r.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 // scheduler 事件驱动调度循环
@@ -248,6 +286,9 @@ func (r *TaskRunner) schedule() {
 func (r *TaskRunner) pickTask() *model.Task {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closed {
+		return nil
+	}
 
 	// 先取一个正在下载槽位的任务，优先处理它们。
 	task := r.pickTaskLocked(func(task *model.Task) bool {
@@ -315,6 +356,10 @@ func (r *TaskRunner) dispatch(task *model.Task) {
 			task.EndTime = now.Add(r.slotTimeout)
 		}
 		ctx := task.Ctx
+		if ctx != nil && ctx.Err() != nil {
+			task.Unlock()
+			return
+		}
 		task.State = model.TaskStateRunning
 		task.Unlock()
 
@@ -355,6 +400,18 @@ func (r *TaskRunner) process(ctx context.Context, task *model.Task) {
 	result := handler(ctx, task)
 
 	if result.Err != nil {
+		if errors.Is(result.Err, context.Canceled) {
+			slog.Debug("[taskrunner] 任务已取消",
+				"torrent", task.Torrent.Name,
+				"phase", phase)
+			r.mu.Lock()
+			task.Lock()
+			task.State = model.TaskStateCompleted
+			task.Unlock()
+			r.removeTaskLocked(task)
+			r.mu.Unlock()
+			return
+		}
 		slog.Error("[taskrunner] 任务失败",
 			"torrent", task.Torrent.Name,
 			"phase", phase,
@@ -373,7 +430,7 @@ func (r *TaskRunner) process(ctx context.Context, task *model.Task) {
 	if result.PollAfter > 0 {
 		r.mu.Lock()
 		task.Lock()
-		if r.tasks[task.Torrent.Link] != task || task.State != model.TaskStateRunning {
+		if r.closed || r.tasks[task.Torrent.Link] != task || task.State != model.TaskStateRunning {
 			task.Unlock()
 			r.mu.Unlock()
 			return
@@ -381,13 +438,18 @@ func (r *TaskRunner) process(ctx context.Context, task *model.Task) {
 		task.NextPoll = time.Now().Add(result.PollAfter)
 		task.State = model.TaskStateWaiting
 		task.Unlock()
-		r.mu.Unlock()
+		if oldEntry, ok := r.pollTimers[task]; ok {
+			oldEntry.timer.Stop()
+		}
 		// 到期后将仍在等待的同一个 Task 转为 Ready，再唤醒 scheduler。
-		time.AfterFunc(result.PollAfter, func() {
-			if r.makeTaskReady(task) {
+		entry := &pollTimerEntry{}
+		entry.timer = time.AfterFunc(result.PollAfter, func() {
+			if r.makeTaskReady(task, entry) {
 				r.notify()
 			}
 		})
+		r.pollTimers[task] = entry
+		r.mu.Unlock()
 		return
 	}
 	r.advance(task)
@@ -534,6 +596,9 @@ func (r *TaskRunner) runBatch(ctx context.Context, phase model.TaskPhase, handle
 	}
 
 	results := handler(ctx, tasks)
+	if ctx.Err() != nil {
+		return 0
+	}
 
 	var (
 		minPoll     time.Duration
@@ -543,6 +608,12 @@ func (r *TaskRunner) runBatch(ctx context.Context, phase model.TaskPhase, handle
 		res := results[task]
 
 		if res.Err != nil {
+			if errors.Is(res.Err, context.Canceled) {
+				slog.Debug("[taskrunner] 批量任务已取消",
+					"torrent", task.Torrent.Name,
+					"phase", phase)
+				continue
+			}
 			slog.Error("[taskrunner] 任务失败",
 				"torrent", task.Torrent.Name,
 				"phase", phase,
@@ -588,9 +659,15 @@ func (r *TaskRunner) runBatch(ctx context.Context, phase model.TaskPhase, handle
 }
 
 // makeTaskReady 将到期的等待任务转为 Ready。
-func (r *TaskRunner) makeTaskReady(task *model.Task) bool {
+func (r *TaskRunner) makeTaskReady(task *model.Task, entry *pollTimerEntry) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.pollTimers[task] == entry {
+		delete(r.pollTimers, task)
+	}
+	if r.closed {
+		return false
+	}
 	link := task.Torrent.Link
 	if r.tasks[link] != task {
 		return false
@@ -607,6 +684,10 @@ func (r *TaskRunner) makeTaskReady(task *model.Task) bool {
 
 func (r *TaskRunner) removeTaskLocked(task *model.Task) {
 	link := task.Torrent.Link
+	if entry, ok := r.pollTimers[task]; ok {
+		entry.timer.Stop()
+		delete(r.pollTimers, task)
+	}
 	r.releaseSlotLocked(task)
 	if r.tasks[link] == task {
 		delete(r.tasks, link)

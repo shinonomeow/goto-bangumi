@@ -12,17 +12,13 @@ import (
 )
 
 func TestSchedulePollsHoldingDownloadTasksWhenSlotsAreFull(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	runner := New(4, 2)
 	var calls atomic.Int32
 	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
 		calls.Add(1)
 		return PhaseResult{PollAfter: 10 * time.Millisecond}
 	})
-	runner.Start(ctx)
-	defer runner.Stop()
+	startRunner(t, runner)
 
 	for i := range 2 {
 		runner.Submit(model.NewAddTask(
@@ -41,15 +37,11 @@ func TestSchedulePollsHoldingDownloadTasksWhenSlotsAreFull(t *testing.T) {
 }
 
 func TestCancelReleasesDownloadSlot(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	runner := New(2, 1)
 	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
 		return PhaseResult{PollAfter: time.Hour}
 	})
-	runner.Start(ctx)
-	defer runner.Stop()
+	startRunner(t, runner)
 
 	runner.Submit(model.NewAddTask(
 		&model.Torrent{Link: "torrent", Name: "torrent"},
@@ -223,9 +215,6 @@ func TestOldWorkerDoesNotRemoveResubmittedTask(t *testing.T) {
 }
 
 func TestBatchPhaseDebouncesAndAdvancesToNextPhase(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	runner := New(4, 3)
 	runner.batchDebounce = 30 * time.Millisecond
 
@@ -247,8 +236,7 @@ func TestBatchPhaseDebouncesAndAdvancesToNextPhase(t *testing.T) {
 		return PhaseResult{}
 	})
 
-	runner.Start(ctx)
-	defer runner.Stop()
+	startRunner(t, runner)
 
 	for i := range 3 {
 		runner.Submit(model.NewAddTask(
@@ -272,9 +260,6 @@ func TestBatchPhaseDebouncesAndAdvancesToNextPhase(t *testing.T) {
 }
 
 func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	runner := New(4, 2)
 	runner.batchDebounce = 10 * time.Millisecond
 
@@ -304,8 +289,7 @@ func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
 		return PhaseResult{}
 	})
 
-	runner.Start(ctx)
-	defer runner.Stop()
+	startRunner(t, runner)
 
 	badTask := model.NewAddTask(&model.Torrent{Link: "bad-torrent", Name: "bad"}, model.NewBangumi())
 	goodTask := model.NewAddTask(&model.Torrent{Link: "good-torrent", Name: "good"}, model.NewBangumi())
@@ -334,9 +318,6 @@ func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
 }
 
 func TestBatchPhaseReleasesExpiredDownloadSlot(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	runner := New(4, 1)
 	runner.batchDebounce = 10 * time.Millisecond
 	runner.slotTimeout = 25 * time.Millisecond
@@ -356,8 +337,7 @@ func TestBatchPhaseReleasesExpiredDownloadSlot(t *testing.T) {
 		return results
 	})
 
-	runner.Start(ctx)
-	defer runner.Stop()
+	startRunner(t, runner)
 
 	runner.Submit(model.NewAddTask(&model.Torrent{Link: "first", Name: "first"}, model.NewBangumi()))
 	runner.Submit(model.NewAddTask(&model.Torrent{Link: "second", Name: "second"}, model.NewBangumi()))
@@ -368,9 +348,6 @@ func TestBatchPhaseReleasesExpiredDownloadSlot(t *testing.T) {
 }
 
 func TestBatchPhaseCancelDuringHandlerDoesNotCorruptResubmittedTask(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	runner := New(2, 2)
 	runner.batchDebounce = 5 * time.Millisecond
 
@@ -393,8 +370,7 @@ func TestBatchPhaseCancelDuringHandlerDoesNotCorruptResubmittedTask(t *testing.T
 		return results
 	})
 
-	runner.Start(ctx)
-	defer runner.Stop()
+	startRunner(t, runner)
 
 	runner.Submit(oldTask)
 	select {
@@ -419,6 +395,85 @@ func TestBatchPhaseCancelDuringHandlerDoesNotCorruptResubmittedTask(t *testing.T
 	if got != newTask {
 		t.Fatalf("tasks[torrent] = %p, want replacement %p", got, newTask)
 	}
+}
+
+func TestRunCancelCancelsInFlightTaskAndClearsPollTimers(t *testing.T) {
+	runner := New(2, 2)
+	inFlightStarted := make(chan struct{})
+	inFlightCanceled := make(chan struct{})
+
+	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+		if task.Torrent.Link == "inflight" {
+			close(inFlightStarted)
+			<-ctx.Done()
+			close(inFlightCanceled)
+			return PhaseResult{Err: ctx.Err()}
+		}
+		return PhaseResult{PollAfter: time.Hour}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.Run(ctx)
+	}()
+
+	inFlightTask := model.NewAddTask(&model.Torrent{Link: "inflight", Name: "inflight"}, model.NewBangumi())
+	waitingTask := model.NewAddTask(&model.Torrent{Link: "waiting", Name: "waiting"}, model.NewBangumi())
+	runner.Submit(inFlightTask)
+	runner.Submit(waitingTask)
+
+	select {
+	case <-inFlightStarted:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight handler did not start")
+	}
+	waitUntil(t, time.Second, func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		return len(runner.pollTimers) == 1
+	})
+
+	cancel()
+
+	select {
+	case <-inFlightCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight task did not receive cancel signal")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("runner.Run did not exit after cancel")
+	}
+
+	runner.mu.Lock()
+	remainingTimers := len(runner.pollTimers)
+	runner.mu.Unlock()
+	if remainingTimers != 0 {
+		t.Fatalf("remaining pollTimers = %d, want 0", remainingTimers)
+	}
+	if inFlightTask.CurrentPhase == model.PhaseFailed {
+		t.Fatalf("canceled task should not be marked PhaseFailed")
+	}
+	if runner.Submit(model.NewAddTask(&model.Torrent{Link: "after-stop", Name: "after"}, model.NewBangumi())) {
+		t.Fatal("Submit after shutdown should return false")
+	}
+}
+
+func startRunner(t *testing.T, runner *TaskRunner) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runner.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 }
 
 func taskState(task *model.Task) model.TaskState {

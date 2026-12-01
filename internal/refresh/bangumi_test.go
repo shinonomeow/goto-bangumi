@@ -202,8 +202,16 @@ func TestRefreshRSS(t *testing.T) {
 	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) taskrunner.PhaseResult {
 		return taskrunner.PhaseResult{}
 	})
-	runner.Start(ctx)
-	defer runner.Stop()
+	runCtx, cancelRunner := context.WithCancel(ctx)
+	runnerDone := make(chan struct{})
+	go func() {
+		defer close(runnerDone)
+		runner.Run(runCtx)
+	}()
+	defer func() {
+		cancelRunner()
+		<-runnerDone
+	}()
 
 	r.RefreshRSS(ctx, rssURL, runner)
 

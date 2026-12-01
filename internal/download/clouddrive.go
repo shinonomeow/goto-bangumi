@@ -128,6 +128,20 @@ func (d *CloudDriveDownloader) Init(config *model.DownloaderConfig) error {
 	return nil
 }
 
+// Close 关闭底层 gRPC 连接。
+func (d *CloudDriveDownloader) Close() error {
+	d.mu.Lock()
+	conn := d.conn
+	d.conn = nil
+	d.rpc = nil
+	d.mu.Unlock()
+
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
+}
+
 func (d *CloudDriveDownloader) wait(ctx context.Context) error {
 	d.mu.RLock()
 	l := d.limiter

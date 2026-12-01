@@ -65,19 +65,28 @@ func (t *RSSRefreshTask) Run(ctx context.Context) error {
 	slog.Debug("[Rss task] 开始刷新 RSS", "数量", len(rssList))
 
 	// 刷新每个 RSS 源
-	for _, rss := range rssList {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-			slog.Debug("[refresh] 刷新 RSS 源", "名称", rss.Name, "URL", rss.Link)
-			t.refresher.FindNewBangumi(ctx, rss)
+	for i, rss := range rssList {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		slog.Debug("[refresh] 刷新 RSS 源", "名称", rss.Name, "URL", rss.Link)
+		t.refresher.FindNewBangumi(ctx, rss)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 
-			// 调用 refresh 模块的刷新方法
-			t.refresher.RefreshRSS(ctx, rss.Link, t.runner)
+		// 调用 refresh 模块的刷新方法
+		t.refresher.RefreshRSS(ctx, rss.Link, t.runner)
 
-			// 为了避免短时间内请求过多，每个 RSS 源之间间隔一点时间
-			time.Sleep(2 * time.Second)
+		// 为了避免短时间内请求过多，每个 RSS 源之间间隔一点时间（支持 ctx 取消及时打断）
+		if i < len(rssList)-1 {
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
 		}
 	}
 	slog.Debug("RSS 刷新完成")

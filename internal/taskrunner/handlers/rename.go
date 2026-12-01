@@ -19,6 +19,9 @@ func NewRenameHandler(db *database.DB, renamer *rename.Renamer) taskrunner.Phase
 			"bangumi", task.Bangumi.OfficialTitle)
 
 		renamer.Rename(ctx, task.Torrent, task.Bangumi)
+		if err := ctx.Err(); err != nil {
+			return taskrunner.PhaseResult{Err: err}
+		}
 
 		if err := db.TorrentRenamed(ctx, task.Torrent.Link); err != nil {
 			return taskrunner.PhaseResult{Err: fmt.Errorf("update torrent renamed status: %w", err)}

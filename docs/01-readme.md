@@ -19,6 +19,7 @@
 - **海报缓存 `internal/poster`**：负责海报下载（绕过 HTTP 内存缓存、图片魔数校验）与本地磁盘缓存（`./data/posters`，SHA-256 命名、原子落盘）。
 - **通知 `internal/notification`**：将下载/重命名结果推送到通知渠道（Telegram）。
 - **数据库 `internal/database`**：基于 SQLite + GORM 管理 RSS、番剧与种子记录。
+- **Web 服务 `internal/api`**：基于标准库 `net/http` 提供后端 API 与内嵌前端（`webui/dist`）静态资源托管，支持按配置端口监听与优雅关闭。
 - **配置 `internal/conf`**：读取与持久化 TOML 配置（`./config/config.toml`）。
 - **日志 `internal/logger`**：基于 `slog` 与 `lumberjack` 记录日志，支持等级调整与文件轮转。
 

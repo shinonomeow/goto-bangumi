@@ -19,10 +19,10 @@ func NewAddHandler(dl *download.DownloadClient) taskrunner.PhaseFunc {
 		savePath := genSavePath(task.Bangumi)
 		guids, err := dl.Add(ctx, task.Torrent.Link, savePath)
 		if err != nil {
-			slog.Warn("[add handler] 添加下载失败，稍后重试",
-				"torrent", task.Torrent.Name, "error", err)
 			// TODO: 不应一直重试, 一是要有次数的限制, 二是要看是什么错误
 			if apperrors.IsNetworkError(err) {
+				slog.Warn("[add handler] 添加下载失败，稍后重试",
+					"torrent", task.Torrent.Name, "error", err)
 				return taskrunner.PhaseResult{PollAfter: 5 * time.Second}
 			}
 			return taskrunner.PhaseResult{Err: err}

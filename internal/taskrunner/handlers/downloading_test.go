@@ -55,20 +55,21 @@ func TestDownloadingHandler_RetriesNetworkErrorWithoutReturningErr(t *testing.T)
 	dl.Downloader = &stubListDownloader{
 		err: &apperrors.NetworkError{Err: errors.New("temporary failure")},
 	}
-	handler := NewDownloadingHandler(nil, dl)
+	handler := NewDownloadingHandler(newTestDB(t), dl)
 	task := model.NewAddTask(
 		&model.Torrent{Link: "torrent-net", Name: "torrent"},
 		model.NewBangumi(),
 	)
 	task.Guids = []string{"aabbcc"}
 
-	res := handler(context.Background(), []*model.Task{task})
+	results := handler(context.Background(), []*model.Task{task})
 
-	if len(res.Results) != 0 {
-		t.Fatalf("expected empty per-task results on network retry, got %+v", res.Results)
+	r := results[task]
+	if r.Err != nil {
+		t.Fatalf("handler returned retryable error: %v", r.Err)
 	}
-	if res.PollAfter != networkRetryInterval {
-		t.Fatalf("PollAfter = %v, want %v", res.PollAfter, networkRetryInterval)
+	if r.PollAfter != networkRetryInterval {
+		t.Fatalf("PollAfter = %v, want %v", r.PollAfter, networkRetryInterval)
 	}
 }
 
@@ -77,14 +78,14 @@ func TestDownloadingHandler_NonNetworkErrorTerminatesAllTasks(t *testing.T) {
 	dl.Downloader = &stubListDownloader{
 		err: errors.New("API key invalid"),
 	}
-	handler := NewDownloadingHandler(nil, dl)
+	handler := NewDownloadingHandler(newTestDB(t), dl)
 	t1 := model.NewAddTask(&model.Torrent{Link: "t1", Name: "t1"}, model.NewBangumi())
 	t2 := model.NewAddTask(&model.Torrent{Link: "t2", Name: "t2"}, model.NewBangumi())
 
-	res := handler(context.Background(), []*model.Task{t1, t2})
+	results := handler(context.Background(), []*model.Task{t1, t2})
 
 	for _, tk := range []*model.Task{t1, t2} {
-		if res.Results[tk].Err == nil {
+		if results[tk].Err == nil {
 			t.Errorf("task %s expected non-nil Err on auth failure", tk.Torrent.Link)
 		}
 	}
@@ -123,13 +124,13 @@ func TestDownloadingHandler_MatchesByV1V2AndInstantComplete(t *testing.T) {
 	taskInstant := model.NewAddTask(trInstant, model.NewBangumi())
 	taskInstant.Guids = []string{"115instant000011112222333344445555666677"}
 
-	res := handler(context.Background(), []*model.Task{taskHybrid, taskInstant})
+	results := handler(context.Background(), []*model.Task{taskHybrid, taskInstant})
 
 	// 1. hybrid 任务确认拿到 qB 真实主 hash 并落库 DownloadSending，继续等待（ETA=120 -> 30s）
 	if taskHybrid.Torrent.DownloadUID != "v2canonical11112222333344445555666677778" {
 		t.Fatalf("hybrid DownloadUID = %q, want canonical hash", taskHybrid.Torrent.DownloadUID)
 	}
-	if r := res.Results[taskHybrid]; r.Err != nil || r.PollAfter != 30*time.Second {
+	if r := results[taskHybrid]; r.Err != nil || r.PollAfter != 30*time.Second {
 		t.Fatalf("hybrid result = %+v, want PollAfter=30s", r)
 	}
 	dbHybrid := loadTorrent(t, db, trHybrid.Link)
@@ -141,21 +142,16 @@ func TestDownloadingHandler_MatchesByV1V2AndInstantComplete(t *testing.T) {
 	if taskInstant.Torrent.DownloadUID != "115instant000011112222333344445555666677" {
 		t.Fatalf("instant DownloadUID = %q", taskInstant.Torrent.DownloadUID)
 	}
-	if r := res.Results[taskInstant]; r.Err != nil || r.PollAfter != 0 {
+	if r := results[taskInstant]; r.Err != nil || r.PollAfter != 0 {
 		t.Fatalf("instant result = %+v, want zero PhaseResult (advance)", r)
 	}
 	dbInstant := loadTorrent(t, db, trInstant.Link)
 	if dbInstant.DownloadUID != taskInstant.Torrent.DownloadUID || dbInstant.Downloaded != model.DownloadDone {
 		t.Fatalf("db instant = %+v, want DUID + DownloadDone", dbInstant)
 	}
-
-	// 整批 PollAfter 取剩下等待任务的最小间隔
-	if res.PollAfter != 30*time.Second {
-		t.Fatalf("batch PollAfter = %v, want 30s", res.PollAfter)
-	}
 }
 
-func TestDownloadingHandler_CheckMissThresholdAndMinPoll(t *testing.T) {
+func TestDownloadingHandler_CheckMissThresholdAndPollIntervals(t *testing.T) {
 	trMissing := &model.Torrent{Link: "https://example.com/missing.torrent", Name: "Silent Fail"}
 	trSlow := &model.Torrent{Link: "https://example.com/slow.torrent", Name: "Slow Anime", DownloadUID: "slowhash"}
 	db := newTestDB(t, trMissing, trSlow)
@@ -177,27 +173,24 @@ func TestDownloadingHandler_CheckMissThresholdAndMinPoll(t *testing.T) {
 	taskMissing.Guids = []string{"ghosthash"}
 	taskSlow := model.NewAddTask(trSlow, model.NewBangumi())
 
-	// 前 maxCheckMisses-1 次允许重试，且整批 PollAfter 取较小的 5s（而非 300s）
+	// 前 maxCheckMisses-1 次允许重试（5s），slow 任务返回 300s（由 runner 取较小值 5s）
 	for i := 1; i < maxCheckMisses; i++ {
-		res := handler(context.Background(), []*model.Task{taskMissing, taskSlow})
-		if res.Results[taskMissing].Err != nil {
-			t.Fatalf("attempt %d should retry, got err=%v", i, res.Results[taskMissing].Err)
+		results := handler(context.Background(), []*model.Task{taskMissing, taskSlow})
+		if r := results[taskMissing]; r.Err != nil || r.PollAfter != checkMissInterval {
+			t.Fatalf("attempt %d missing = %+v, want PollAfter=%v", i, r, checkMissInterval)
 		}
-		if res.PollAfter != checkMissInterval {
-			t.Fatalf("attempt %d batch PollAfter = %v, want %v", i, res.PollAfter, checkMissInterval)
+		if r := results[taskSlow]; r.Err != nil || r.PollAfter != 300*time.Second {
+			t.Fatalf("attempt %d slow = %+v, want PollAfter=300s", i, r)
 		}
 	}
 
 	// 第 maxCheckMisses 次仍未命中 -> 确认静默添加失败，终止任务并标 DB 错误
-	res := handler(context.Background(), []*model.Task{taskMissing, taskSlow})
-	if res.Results[taskMissing].Err == nil {
+	results := handler(context.Background(), []*model.Task{taskMissing, taskSlow})
+	if results[taskMissing].Err == nil {
 		t.Fatal("expected error after maxCheckMisses")
 	}
 	if got := loadTorrent(t, db, trMissing.Link); got.Downloaded != model.DownloadError {
 		t.Errorf("db Downloaded = %d, want DownloadError", got.Downloaded)
-	}
-	if res.PollAfter != 300*time.Second {
-		t.Errorf("batch PollAfter after missing task failed = %v, want 300s", res.PollAfter)
 	}
 }
 
@@ -226,18 +219,18 @@ func TestDownloadingHandler_ErrorTimeoutAndDisappeared(t *testing.T) {
 	taskCD2 := model.NewAddTask(trCD2, model.NewBangumi())
 
 	// 第 1 轮：err 与 timeout 立即终止；gone 计 1 次缺失；cd2 无 ETA 默认 15s
-	res := handler(context.Background(), []*model.Task{taskErr, taskTimeout, taskGone, taskCD2})
-	if res.Results[taskErr].Err == nil {
+	results := handler(context.Background(), []*model.Task{taskErr, taskTimeout, taskGone, taskCD2})
+	if results[taskErr].Err == nil {
 		t.Error("expected err for DownloadStatusError")
 	}
-	if res.Results[taskTimeout].Err == nil {
+	if results[taskTimeout].Err == nil {
 		t.Error("expected err for 4h timeout")
 	}
-	if res.Results[taskGone].Err != nil || res.Results[taskGone].PollAfter != missingRetryInterval {
-		t.Errorf("gone attempt 1 = %+v, want PollAfter=%v", res.Results[taskGone], missingRetryInterval)
+	if results[taskGone].Err != nil || results[taskGone].PollAfter != missingRetryInterval {
+		t.Errorf("gone attempt 1 = %+v, want PollAfter=%v", results[taskGone], missingRetryInterval)
 	}
-	if res.Results[taskCD2].Err != nil || res.Results[taskCD2].PollAfter != defaultPollInterval {
-		t.Errorf("cd2 = %+v, want PollAfter=%v", res.Results[taskCD2], defaultPollInterval)
+	if results[taskCD2].Err != nil || results[taskCD2].PollAfter != defaultPollInterval {
+		t.Errorf("cd2 = %+v, want PollAfter=%v", results[taskCD2], defaultPollInterval)
 	}
 	if loadTorrent(t, db, trErr.Link).Downloaded != model.DownloadError {
 		t.Error("err torrent should be marked DownloadError in DB")
@@ -247,12 +240,12 @@ func TestDownloadingHandler_ErrorTimeoutAndDisappeared(t *testing.T) {
 	}
 
 	// gone 第 2 次缺失仍重试，第 3 次缺失标记失败
-	res = handler(context.Background(), []*model.Task{taskGone})
-	if res.Results[taskGone].Err != nil {
-		t.Fatalf("gone attempt 2 should retry, got %v", res.Results[taskGone].Err)
+	results = handler(context.Background(), []*model.Task{taskGone})
+	if results[taskGone].Err != nil {
+		t.Fatalf("gone attempt 2 should retry, got %v", results[taskGone].Err)
 	}
-	res = handler(context.Background(), []*model.Task{taskGone})
-	if res.Results[taskGone].Err == nil {
+	results = handler(context.Background(), []*model.Task{taskGone})
+	if results[taskGone].Err == nil {
 		t.Fatal("gone attempt 3 should fail")
 	}
 	if loadTorrent(t, db, trGone.Link).Downloaded != model.DownloadError {

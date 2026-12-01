@@ -234,13 +234,13 @@ func TestBatchPhaseDebouncesAndAdvancesToNextPhase(t *testing.T) {
 	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
 		return PhaseResult{}
 	})
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) BatchPhaseResult {
+	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
 		batchCalls.Add(1)
 		results := make(map[*model.Task]PhaseResult, len(tasks))
 		for _, tk := range tasks {
 			results[tk] = PhaseResult{}
 		}
-		return BatchPhaseResult{Results: results}
+		return results
 	})
 	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
 		renamed.Add(1)
@@ -283,10 +283,9 @@ func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
 	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
 		return PhaseResult{}
 	})
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) BatchPhaseResult {
+	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
 		call := batchCalls.Add(1)
 		results := make(map[*model.Task]PhaseResult, len(tasks))
-		var poll time.Duration
 		for _, tk := range tasks {
 			if tk.Torrent.Link == "bad-torrent" {
 				results[tk] = PhaseResult{Err: errors.New("offline error")}
@@ -294,12 +293,11 @@ func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
 			}
 			if call == 1 {
 				results[tk] = PhaseResult{PollAfter: 20 * time.Millisecond}
-				poll = 20 * time.Millisecond
 			} else {
 				results[tk] = PhaseResult{}
 			}
 		}
-		return BatchPhaseResult{Results: results, PollAfter: poll}
+		return results
 	})
 	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
 		renamed.Add(1)
@@ -350,8 +348,12 @@ func TestBatchPhaseReleasesExpiredDownloadSlot(t *testing.T) {
 		}
 		return PhaseResult{}
 	})
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) BatchPhaseResult {
-		return BatchPhaseResult{PollAfter: 15 * time.Millisecond}
+	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
+		results := make(map[*model.Task]PhaseResult, len(tasks))
+		for _, tk := range tasks {
+			results[tk] = PhaseResult{PollAfter: 15 * time.Millisecond}
+		}
+		return results
 	})
 
 	runner.Start(ctx)
@@ -377,7 +379,7 @@ func TestBatchPhaseCancelDuringHandlerDoesNotCorruptResubmittedTask(t *testing.T
 	oldTask := model.NewAddTask(&model.Torrent{Link: "torrent", Name: "old"}, model.NewBangumi())
 	oldTask.CurrentPhase = model.PhaseDownloading
 
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) BatchPhaseResult {
+	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
 		results := make(map[*model.Task]PhaseResult, len(tasks))
 		for _, tk := range tasks {
 			if tk == oldTask {
@@ -388,7 +390,7 @@ func TestBatchPhaseCancelDuringHandlerDoesNotCorruptResubmittedTask(t *testing.T
 				results[tk] = PhaseResult{PollAfter: time.Hour}
 			}
 		}
-		return BatchPhaseResult{Results: results, PollAfter: time.Hour}
+		return results
 	})
 
 	runner.Start(ctx)

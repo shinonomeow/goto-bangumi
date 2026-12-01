@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -29,9 +28,9 @@ const (
 // NewDownloadingHandler 创建批量检查与下载监控处理器。
 // 每轮只调用一次 dl.ListTorrents 获取全量状态列表，统一完成：
 //   - 未确认 DUID 的任务：用候选 Guids 匹配真实 DownloadUID 并落库（秒传完成可当轮直接推进）
-//   - 已确认 DUID 的任务：跟踪完成 / 失败 / 超时 / 列表缺失状态，并按最小建议间隔安排下轮轮询
+//   - 已确认 DUID 的任务：跟踪完成 / 失败 / 超时 / 列表缺失状态，各任务返回建议 PollAfter 由 Runner 取最小值调度下轮
 func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrunner.BatchPhaseFunc {
-	return func(ctx context.Context, tasks []*model.Task) taskrunner.BatchPhaseResult {
+	return func(ctx context.Context, tasks []*model.Task) map[*model.Task]taskrunner.PhaseResult {
 		results := make(map[*model.Task]taskrunner.PhaseResult, len(tasks))
 
 		// 每轮统一拉取一次下载器列表
@@ -39,23 +38,19 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 		if err != nil {
 			if apperrors.IsNetworkError(err) {
 				slog.Warn("[downloading handler] 批量获取种子列表失败，稍后重试", "error", err)
-				return taskrunner.BatchPhaseResult{PollAfter: networkRetryInterval}
+				for _, task := range tasks {
+					results[task] = taskrunner.PhaseResult{PollAfter: networkRetryInterval}
+				}
+				return results
 			}
-			slog.Error("[downloading handler] 批量获取种子列表失败", "error", err)
+			wrapped := fmt.Errorf("list torrents: %w", err)
 			for _, task := range tasks {
-				results[task] = taskrunner.PhaseResult{Err: err}
+				results[task] = taskrunner.PhaseResult{Err: wrapped}
 			}
-			return taskrunner.BatchPhaseResult{Results: results}
+			return results
 		}
 
 		byHash := buildTorrentIndex(torrents)
-
-		var minPoll time.Duration
-		recordPoll := func(d time.Duration) {
-			if d > 0 && (minPoll == 0 || d < minPoll) {
-				minPoll = d
-			}
-		}
 
 		for _, task := range tasks {
 			if task.Ctx != nil && task.Ctx.Err() != nil {
@@ -75,33 +70,25 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 				if info == nil {
 					task.RetryCount++
 					if task.RetryCount >= maxCheckMisses {
-						slog.Error("[downloading handler] 种子在下载器中未找到，确认添加失败",
-							"torrent", task.Torrent.Name,
-							"guids", task.Guids,
-							"attempts", task.RetryCount)
-						if db != nil {
-							_ = db.AddTorrentError(ctx, task.Torrent.Link)
+						_ = db.AddTorrentError(ctx, task.Torrent.Link)
+						results[task] = taskrunner.PhaseResult{
+							Err: fmt.Errorf("torrent not found in downloader after %d attempts (guids=%v)", task.RetryCount, task.Guids),
 						}
-						results[task] = taskrunner.PhaseResult{Err: errors.New("torrent not found in downloader after add")}
 						continue
 					}
 					slog.Debug("[downloading handler] 尚未在下载器列表中找到种子，稍后重试",
 						"torrent", task.Torrent.Name,
 						"attempt", task.RetryCount)
 					results[task] = taskrunner.PhaseResult{PollAfter: checkMissInterval}
-					recordPoll(checkMissInterval)
 					continue
 				}
 
 				trueID := info.Hash
 				task.Torrent.DownloadUID = trueID
 				task.RetryCount = 0
-				if db != nil {
-					if err := db.AddTorrentDUID(ctx, task.Torrent.Link, trueID); err != nil {
-						slog.Error("[downloading handler] 更新 Torrent DUID 失败", "error", err)
-						results[task] = taskrunner.PhaseResult{Err: err}
-						continue
-					}
+				if err := db.AddTorrentDUID(ctx, task.Torrent.Link, trueID); err != nil {
+					results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("update torrent duid: %w", err)}
+					continue
 				}
 				slog.Debug("[downloading handler] 确认入列并获取到真实 DUID",
 					"torrent", task.Torrent.Name,
@@ -110,14 +97,10 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 
 			// 2. 已确认 DownloadUID：检查超时与下载状态（刚确认的秒传任务也会在此直接结算）
 			if !task.StartTime.IsZero() && time.Since(task.StartTime) > downloadTimeout {
-				slog.Warn("[downloading handler] 下载超过4小时，标记为异常",
-					"torrent", task.Torrent.Name,
-					"duid", task.Torrent.DownloadUID,
-					"elapsed", time.Since(task.StartTime))
-				if db != nil {
-					_ = db.AddTorrentError(ctx, task.Torrent.Link)
+				_ = db.AddTorrentError(ctx, task.Torrent.Link)
+				results[task] = taskrunner.PhaseResult{
+					Err: fmt.Errorf("download timeout after %s (duid=%s)", time.Since(task.StartTime).Round(time.Second), task.Torrent.DownloadUID),
 				}
-				results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("download timeout after 4 hours")}
 				continue
 			}
 
@@ -127,14 +110,10 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			if info == nil {
 				task.RetryCount++
 				if task.RetryCount >= maxMissingMisses {
-					slog.Warn("[downloading handler] 种子连续从下载器列表消失，标记为异常",
-						"torrent", task.Torrent.Name,
-						"duid", task.Torrent.DownloadUID,
-						"attempts", task.RetryCount)
-					if db != nil {
-						_ = db.AddTorrentError(ctx, task.Torrent.Link)
+					_ = db.AddTorrentError(ctx, task.Torrent.Link)
+					results[task] = taskrunner.PhaseResult{
+						Err: fmt.Errorf("torrent missing from downloader after %d checks (duid=%s)", task.RetryCount, task.Torrent.DownloadUID),
 					}
-					results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("torrent missing from downloader: %s", task.Torrent.DownloadUID)}
 					continue
 				}
 				slog.Debug("[downloading handler] 种子暂未出现在下载器列表中，稍后重试",
@@ -142,7 +121,6 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 					"duid", task.Torrent.DownloadUID,
 					"attempt", task.RetryCount)
 				results[task] = taskrunner.PhaseResult{PollAfter: missingRetryInterval}
-				recordPoll(missingRetryInterval)
 				continue
 			}
 
@@ -151,12 +129,9 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			switch info.Status {
 			case model.DownloadStatusCompleted:
 				task.Torrent.Downloaded = model.DownloadDone
-				if db != nil {
-					if err := db.AddTorrentDownload(ctx, task.Torrent.Link); err != nil {
-						slog.Error("[downloading handler] 更新种子状态失败", "error", err)
-						results[task] = taskrunner.PhaseResult{Err: err}
-						continue
-					}
+				if err := db.AddTorrentDownload(ctx, task.Torrent.Link); err != nil {
+					results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("update torrent downloaded: %w", err)}
+					continue
 				}
 				slog.Info("[downloading handler] 下载完成",
 					"torrent", task.Torrent.Name,
@@ -164,13 +139,8 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 				results[task] = taskrunner.PhaseResult{} // 成功，推进到 PhaseRenaming
 
 			case model.DownloadStatusError:
-				slog.Error("[downloading handler] 下载器报告任务异常",
-					"torrent", task.Torrent.Name,
-					"duid", task.Torrent.DownloadUID)
-				if db != nil {
-					_ = db.AddTorrentError(ctx, task.Torrent.Link)
-				}
-				results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("download failed in downloader: %s", task.Torrent.DownloadUID)}
+				_ = db.AddTorrentError(ctx, task.Torrent.Link)
+				results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("download failed in downloader (duid=%s)", task.Torrent.DownloadUID)}
 
 			default:
 				interval := pollIntervalForETA(info.ETA)
@@ -179,25 +149,18 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 					"eta", info.ETA,
 					"interval", interval)
 				results[task] = taskrunner.PhaseResult{PollAfter: interval}
-				recordPoll(interval)
 			}
 		}
 
-		return taskrunner.BatchPhaseResult{
-			Results:   results,
-			PollAfter: minPoll,
-		}
+		return results
 	}
 }
 
-// buildTorrentIndex 将下载器返回的列表按 Hash / InfoHashV1 / InfoHashV2（含前 40 位）建小写索引，
+// buildTorrentIndex 将下载器返回的列表按 Hash / InfoHashV1 / InfoHashV2（前 40 位）建小写索引，
 // 命中后始终通过 info.Hash 获取下载器认定的真实主键。
 func buildTorrentIndex(torrents []*model.TorrentDownloadInfo) map[string]*model.TorrentDownloadInfo {
 	index := make(map[string]*model.TorrentDownloadInfo, len(torrents)*2)
 	for _, item := range torrents {
-		if item == nil {
-			continue
-		}
 		if h := strings.ToLower(item.Hash); h != "" {
 			index[h] = item
 		}
@@ -205,10 +168,10 @@ func buildTorrentIndex(torrents []*model.TorrentDownloadInfo) map[string]*model.
 			index[v1] = item
 		}
 		if v2 := strings.ToLower(item.InfoHashV2); v2 != "" {
-			index[v2] = item
 			if len(v2) > 40 {
-				index[v2[:40]] = item
+				v2 = v2[:40]
 			}
+			index[v2] = item
 		}
 	}
 	return index

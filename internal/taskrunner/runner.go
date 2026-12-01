@@ -446,7 +446,7 @@ func (r *TaskRunner) advance(task *model.Task) bool {
 }
 
 // batchLoop 单个批量阶段的轮询循环：空闲时挂起（0 请求），新任务进入时按 batchDebounce 防抖凑批，
-// 执行后按本批返回的 PollAfter 统一安排下一轮检查。
+// 执行后按本批等待任务的最小 PollAfter 统一安排下一轮检查。
 func (r *TaskRunner) batchLoop(ctx context.Context, phase model.TaskPhase, handler BatchPhaseFunc, sig <-chan struct{}) {
 	var (
 		timer    *time.Timer
@@ -454,19 +454,11 @@ func (r *TaskRunner) batchLoop(ctx context.Context, phase model.TaskPhase, handl
 		nextFire time.Time
 	)
 
-	stopTimer := func() {
+	defer func() {
 		if timer != nil {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
+			timer.Stop()
 		}
-		timerCh = nil
-		nextFire = time.Time{}
-	}
-	defer stopTimer()
+	}()
 
 	resetTimer := func(d time.Duration) {
 		if d < 0 {
@@ -475,12 +467,6 @@ func (r *TaskRunner) batchLoop(ctx context.Context, phase model.TaskPhase, handl
 		if timer == nil {
 			timer = time.NewTimer(d)
 		} else {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
 			timer.Reset(d)
 		}
 		timerCh = timer.C
@@ -499,11 +485,8 @@ func (r *TaskRunner) batchLoop(ctx context.Context, phase model.TaskPhase, handl
 		case <-timerCh:
 			timerCh = nil
 			nextFire = time.Time{}
-			pollAfter := r.runBatch(ctx, phase, handler)
-			if pollAfter > 0 {
+			if pollAfter := r.runBatch(ctx, phase, handler); pollAfter > 0 {
 				resetTimer(pollAfter)
-			} else if r.hasBatchTasks(phase) {
-				resetTimer(r.batchDebounce)
 			}
 		}
 	}
@@ -550,17 +533,14 @@ func (r *TaskRunner) runBatch(ctx context.Context, phase model.TaskPhase, handle
 		return 0
 	}
 
-	batchRes := handler(ctx, tasks)
+	results := handler(ctx, tasks)
 
 	var (
-		remaining   bool
+		minPoll     time.Duration
 		advancedAny bool
 	)
 	for _, task := range tasks {
-		res, hasRes := batchRes.Results[task]
-		if !hasRes && batchRes.PollAfter > 0 {
-			res = PhaseResult{PollAfter: batchRes.PollAfter}
-		}
+		res := results[task]
 
 		if res.Err != nil {
 			slog.Error("[taskrunner] 任务失败",
@@ -585,13 +565,11 @@ func (r *TaskRunner) runBatch(ctx context.Context, phase model.TaskPhase, handle
 			r.mu.Lock()
 			task.Lock()
 			if r.tasks[task.Torrent.Link] == task && task.State == model.TaskStateRunning {
-				poll := batchRes.PollAfter
-				if poll <= 0 {
-					poll = res.PollAfter
-				}
-				task.NextPoll = time.Now().Add(poll)
+				task.NextPoll = time.Now().Add(res.PollAfter)
 				task.State = model.TaskStateWaiting
-				remaining = true
+				if minPoll == 0 || res.PollAfter < minPoll {
+					minPoll = res.PollAfter
+				}
 			}
 			task.Unlock()
 			r.mu.Unlock()
@@ -606,27 +584,7 @@ func (r *TaskRunner) runBatch(ctx context.Context, phase model.TaskPhase, handle
 	if advancedAny {
 		r.notify()
 	}
-	if !remaining {
-		return 0
-	}
-	if batchRes.PollAfter > 0 {
-		return batchRes.PollAfter
-	}
-	return 5 * time.Second
-}
-
-func (r *TaskRunner) hasBatchTasks(phase model.TaskPhase) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, task := range r.tasks {
-		task.Lock()
-		match := task.CurrentPhase == phase && task.State != model.TaskStateCompleted
-		task.Unlock()
-		if match {
-			return true
-		}
-	}
-	return false
+	return minPoll
 }
 
 // makeTaskReady 将到期的等待任务转为 Ready。

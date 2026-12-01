@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"goto-bangumi/internal/database"
@@ -20,9 +21,7 @@ func NewRenameHandler(db *database.DB, renamer *rename.Renamer) taskrunner.Phase
 		renamer.Rename(ctx, task.Torrent, task.Bangumi)
 
 		if err := db.TorrentRenamed(ctx, task.Torrent.Link); err != nil {
-			slog.Error("[rename handler] 更新种子重命名状态失败",
-				"error", err, "link", task.Torrent.Link)
-			return taskrunner.PhaseResult{Err: err}
+			return taskrunner.PhaseResult{Err: fmt.Errorf("update torrent renamed status: %w", err)}
 		}
 
 		slog.Info("[rename handler] 重命名完成", "torrent", task.Torrent.Name)

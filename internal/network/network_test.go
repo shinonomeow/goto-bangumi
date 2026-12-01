@@ -3,6 +3,7 @@ package network
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
@@ -454,4 +455,80 @@ func TestGetJSONAndPostMethods(t *testing.T) {
 	if err != nil || string(mpResp) != "multipart-ok" {
 		t.Fatalf("PostMultipart() = (%q, %v), want (%q, nil)", mpResp, err, "multipart-ok")
 	}
+}
+
+func TestWithHeaderAndTLSConfig(t *testing.T) {
+	t.Run("WithHeader默认附加且不覆盖显式请求头", func(t *testing.T) {
+		var gotAuth, gotUA string
+		rt := RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			gotAuth = req.Header.Get("Authorization")
+			gotUA = req.Header.Get("User-Agent")
+			return mockResponse(http.StatusOK, "ok"), nil
+		})
+
+		client, err := New(
+			WithTransport(rt),
+			WithUserAgent("goto-bangumi"),
+			WithHeader("Authorization", "Bearer secret"),
+			WithHeader("X-Empty", ""),
+			WithPerHostLimit(0, 0, 0),
+			WithRetry(0, 0, 0),
+			WithNoCache(),
+		)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+
+		// 默认请求自动带 Authorization 和 User-Agent
+		if _, err := client.Get(context.Background(), "https://example.com/default"); err != nil {
+			t.Fatalf("Get() error = %v", err)
+		}
+		if gotAuth != "Bearer secret" || gotUA != "goto-bangumi" {
+			t.Errorf("got Auth=%q UA=%q, want Bearer secret / goto-bangumi", gotAuth, gotUA)
+		}
+
+		// 显式设置 Authorization 时不覆盖，且不修改原请求头
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.com/override", nil)
+		if err != nil {
+			t.Fatalf("NewRequest() error = %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer custom")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Do() error = %v", err)
+		}
+		resp.Body.Close()
+
+		if gotAuth != "Bearer custom" {
+			t.Errorf("override Auth = %q, want %q", gotAuth, "Bearer custom")
+		}
+		if req.Header.Get("User-Agent") != "" {
+			t.Errorf("original req should not be mutated, got User-Agent=%q", req.Header.Get("User-Agent"))
+		}
+	})
+
+	t.Run("WithTLSConfig克隆配置到底层Transport", func(t *testing.T) {
+		tlsCfg := &tls.Config{InsecureSkipVerify: true}
+		client, err := New(
+			WithTLSConfig(tlsCfg),
+			WithPerHostLimit(0, 0, 0),
+			WithRetry(0, 0, 0),
+			WithUserAgent(""),
+			WithNoCache(),
+		)
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		defer client.Close()
+
+		// 修改调用方传入的配置不应影响已创建的 Transport
+		tlsCfg.InsecureSkipVerify = false
+		tr, ok := client.HTTPClient().Transport.(*http.Transport)
+		if !ok {
+			t.Fatalf("Transport = %T, want *http.Transport", client.HTTPClient().Transport)
+		}
+		if tr.TLSClientConfig == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+			t.Errorf("TLSClientConfig.InsecureSkipVerify = false, want true")
+		}
+	})
 }

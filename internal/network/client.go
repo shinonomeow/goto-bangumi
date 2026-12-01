@@ -6,10 +6,12 @@ package network
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -40,6 +42,7 @@ const (
 type options struct {
 	proxyCfg       *model.ProxyConfig
 	baseTransport  http.RoundTripper
+	tlsConfig      *tls.Config
 	timeout        time.Duration
 	perHostConc    int
 	perHostQPS     float64
@@ -51,6 +54,7 @@ type options struct {
 	cacheSize      int
 	cacheTTL       time.Duration
 	userAgent      string
+	headers        map[string]string
 }
 
 func defaultOptions() options {
@@ -129,6 +133,26 @@ func WithUserAgent(ua string) Option {
 	}
 }
 
+// WithHeader 配置默认请求头（仅在请求未显式设置该头时附加，key 或 value 为空时忽略）。
+func WithHeader(key, value string) Option {
+	return func(o *options) {
+		if key == "" || value == "" {
+			return
+		}
+		if o.headers == nil {
+			o.headers = make(map[string]string)
+		}
+		o.headers[key] = value
+	}
+}
+
+// WithTLSConfig 配置底层 TLS 参数（未传 WithTransport 时生效）。
+func WithTLSConfig(cfg *tls.Config) Option {
+	return func(o *options) {
+		o.tlsConfig = cfg
+	}
+}
+
 // WithTransport 注入自定义底层 http.RoundTripper（常用于测试或扩展传输层）。
 func WithTransport(rt http.RoundTripper) Option {
 	return func(o *options) {
@@ -160,6 +184,9 @@ func New(opts ...Option) (*Client, error) {
 			tr.MaxConnsPerHost = cfg.perHostConc
 			tr.MaxIdleConnsPerHost = cfg.perHostConc
 		}
+		if cfg.tlsConfig != nil {
+			tr.TLSClientConfig = cfg.tlsConfig.Clone()
+		}
 
 		proxyURL, err := ParseProxyURL(cfg.proxyCfg)
 		if err != nil {
@@ -174,8 +201,12 @@ func New(opts ...Option) (*Client, error) {
 
 	// 由内向外组装 RoundTripper 链：base -> header -> hostLimit -> retry
 	var rt http.RoundTripper = base
-	if cfg.userAgent != "" {
-		rt = &headerTransport{base: rt, userAgent: cfg.userAgent}
+	if cfg.userAgent != "" || len(cfg.headers) > 0 {
+		rt = &headerTransport{
+			base:      rt,
+			userAgent: cfg.userAgent,
+			headers:   maps.Clone(cfg.headers),
+		}
 	}
 	rt = newHostLimitTransport(rt, cfg.perHostQPS, cfg.perHostBurst)
 	rt = newRetryTransport(rt, cfg.maxRetries, cfg.retryBaseDelay, cfg.retryMaxDelay)

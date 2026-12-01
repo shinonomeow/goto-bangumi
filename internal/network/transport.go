@@ -32,16 +32,31 @@ func cloneDefaultTransport() *http.Transport {
 	}
 }
 
-// headerTransport 在请求未设置 User-Agent 时附加默认值，不修改原始请求。
+// headerTransport 在请求未设置指定请求头（含默认 User-Agent）时自动附加默认值，不修改原始请求。
 type headerTransport struct {
 	base      http.RoundTripper
 	userAgent string
+	headers   map[string]string
 }
 
 func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := false
+	ensureClone := func() {
+		if !cloned {
+			req = req.Clone(req.Context())
+			cloned = true
+		}
+	}
+
 	if t.userAgent != "" && req.Header.Get("User-Agent") == "" {
-		req = req.Clone(req.Context())
+		ensureClone()
 		req.Header.Set("User-Agent", t.userAgent)
+	}
+	for k, v := range t.headers {
+		if req.Header.Get(k) == "" {
+			ensureClone()
+			req.Header.Set(k, v)
+		}
 	}
 	return t.base.RoundTrip(req)
 }

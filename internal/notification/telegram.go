@@ -62,8 +62,8 @@ func (t *TelegramNotifier) sendPhoto(ctx context.Context, text string, photo []b
 		"photo": photo,
 	}
 
-	client := network.GetRequestClient()
-	_, err := client.PostData(ctx, url, formData, files)
+	client := network.Default()
+	_, err := client.PostMultipart(ctx, url, formData, files)
 	if err != nil {
 		return fmt.Errorf("failed to send photo message: %w", err)
 	}
@@ -80,8 +80,8 @@ func (t *TelegramNotifier) sendText(ctx context.Context, text string) error {
 		"disable_notification": "true",
 	}
 
-	client := network.GetRequestClient()
-	_, err := client.PostData(ctx, url, formData, nil)
+	client := network.Default()
+	_, err := client.PostForm(ctx, url, formData)
 	if err != nil {
 		return fmt.Errorf("failed to send text message: %w", err)
 	}

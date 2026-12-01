@@ -1,50 +1,61 @@
 package parser
 
 import (
+	"bytes"
+	"io"
+	"net/http"
 	"os"
 	"testing"
+
 	"goto-bangumi/internal/network"
 )
 
-// TestMain 在所有测试运行前设置缓存
+// TestMain 在所有测试运行前注入内存 mock Transport，避免依赖真实网络
 func TestMain(m *testing.M) {
-	// 设置 TMDB 测试缓存 - 狼与香辛料
-	searchURL := SearchURL("狼与香辛料")
-	network.SetTestCache(searchURL, tmdbSearchWolf)
+	fixtures := map[string][]byte{
+		// TMDB 测试数据 - 狼与香辛料
+		SearchURL("狼与香辛料"): tmdbSearchWolf,
+		InfoURL(229676, "zh"): tmdbInfo229676,
 
-	infoURL := InfoURL(229676, "zh")
-	network.SetTestCache(infoURL, tmdbInfo229676)
+		// TMDB 测试数据 - 百姓贵族
+		SearchURL("百姓贵族"):  tmdbSearchHyakusho,
+		SearchURL("★百姓贵族"): tmdbSearchHyakushoStar,
 
-	// 设置 TMDB 测试缓存 - 百姓贵族
-	searchURLHyakusho := SearchURL("百姓贵族")
-	network.SetTestCache(searchURLHyakusho, tmdbSearchHyakusho)
+		// TMDB 测试数据 - 欢迎来到实力至上主义的教室
+		SearchURL("欢迎来到实力至上主义的教室"): tmdbSearchClassroom,
+		InfoURL(72517, "zh"):          tmdbInfoClassroom72517,
 
-	// 设置 TMDB 测试缓存 - ★百姓贵族 (带特殊字符，返回空结果)
-	searchURLHyakushoStar := SearchURL("★百姓贵族")
-	network.SetTestCache(searchURLHyakushoStar, tmdbSearchHyakushoStar)
+		// Mikan 测试数据
+		"https://mikanani.me/Home/Episode/8c94c1699735481c8b2b18dba38908042f53adcc": mikan3751HTML,     // 拥有超常技能的异世界流浪美食家 第二季
+		"https://mikanani.me/Home/Episode/f2340bae48a4c7eae1421190d603d4c889d490b7": mikan3790HTML,     // 妖怪旅馆营业中
+		"https://mikanani.me/Home/Episode/8c2e3e9f7b71419a513d2647f5004f3a0f08a7f0": mikan3599HTML,     // 夏日口袋
+		"https://mikanani.me/Home/Episode/699000310671bae565c37abb20d119824efeb6f0": mikanEdgeCaseHTML, // 边缘情况（无mikanID、无官方标题、无poster）
+	}
 
-	// 设置 TMDB 测试缓存 - 欢迎来到实力至上主义的教室
-	searchURLClassroom := SearchURL("欢迎来到实力至上主义的教室")
-	network.SetTestCache(searchURLClassroom, tmdbSearchClassroom)
+	client, err := network.New(
+		network.WithTransport(network.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if body, ok := fixtures[req.URL.String()]; ok {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     http.StatusText(http.StatusOK),
+					Header:     make(http.Header),
+					Body:       io.NopCloser(bytes.NewReader(body)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Status:     http.StatusText(http.StatusNotFound),
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(nil)),
+			}, nil
+		})),
+		network.WithPerHostLimit(0, 0, 0),
+		network.WithRetry(0, 0, 0),
+	)
+	if err != nil {
+		panic(err)
+	}
+	network.SetDefault(client)
 
-	infoURLClassroom := InfoURL(72517, "zh")
-	network.SetTestCache(infoURLClassroom, tmdbInfoClassroom72517)
-
-	// 设置 Mikan 测试缓存 - 拥有超常技能的异世界流浪美食家 第二季
-	network.SetTestCache("https://mikanani.me/Home/Episode/8c94c1699735481c8b2b18dba38908042f53adcc", mikan3751HTML)
-
-	// 设置 Mikan 测试缓存 - 妖怪旅馆营业中
-	network.SetTestCache("https://mikanani.me/Home/Episode/f2340bae48a4c7eae1421190d603d4c889d490b7", mikan3790HTML)
-
-	// 设置 Mikan 测试缓存 - 夏日口袋
-	network.SetTestCache("https://mikanani.me/Home/Episode/8c2e3e9f7b71419a513d2647f5004f3a0f08a7f0", mikan3599HTML)
-
-	// 设置 Mikan 测试缓存 - 边缘情况（无mikanID、无官方标题、无poster）
-	network.SetTestCache("https://mikanani.me/Home/Episode/699000310671bae565c37abb20d119824efeb6f0", mikanEdgeCaseHTML)
-
-	// 运行测试
-	code := m.Run()
-
-	// 退出
-	os.Exit(code)
+	os.Exit(m.Run())
 }

@@ -52,7 +52,7 @@ func (c *DownloadClient) Add(ctx context.Context, url, savePath string) ([]strin
 
 	if !strings.HasPrefix(url, "magnet:") {
 		// 下载种子文件
-		networkClient := network.GetRequestClient()
+		networkClient := network.Default()
 		respBody, err := networkClient.Get(ctx, url)
 		if err != nil {
 			return nil, fmt.Errorf("[download client] 下载种子文件失败: %w", err)

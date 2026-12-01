@@ -76,8 +76,8 @@ func (p *TMDBParser) TMDBSearch(ctx context.Context, keyword string) ([]model.Sh
 	slog.Debug("[TMDB] Searching TV shows", "keyword", keyword, "url", url)
 
 	var searchResult model.SearchResult
-	client := network.GetRequestClient()
-	if err := client.GetJSONTo(ctx, url, &searchResult); err != nil {
+	client := network.Default()
+	if err := client.GetJSON(ctx, url, &searchResult); err != nil {
 		return nil, err
 	}
 
@@ -91,8 +91,8 @@ func (p *TMDBParser) TMDBInfo(ctx context.Context, id int, language string) (*mo
 	slog.Debug("[TMDB] Fetching TV show info", "id", id, "language", language)
 
 	var tvShow model.TVShow
-	client := network.GetRequestClient()
-	if err := client.GetJSONTo(ctx, url, &tvShow); err != nil {
+	client := network.Default()
+	if err := client.GetJSON(ctx, url, &tvShow); err != nil {
 		return nil, err
 	}
 

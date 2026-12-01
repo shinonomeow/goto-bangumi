@@ -52,7 +52,12 @@ func InitProgram(ctx context.Context) *Program {
 	}
 
 	// Initialize modules with injected config
-	network.Init(&cfg.Proxy)
+	netClient, err := network.New(network.WithProxy(&cfg.Proxy))
+	if err != nil {
+		slog.Error("[program] 初始化网络客户端失败", "error", err)
+		panic(err)
+	}
+	network.SetDefault(netClient)
 	parser.Init(&cfg.Parser)
 	notification.NotificationClient.Init(&cfg.Notification)
 	rename.Init(&cfg.Rename)
@@ -89,6 +94,7 @@ func (p *Program) Start(ctx context.Context) {
 
 func (p *Program) Stop() {
 	p.cancel()
+	network.Default().Close()
 	if p.db != nil {
 		if err := p.db.Close(); err != nil {
 			slog.Error("[program] 关闭数据库失败", "error", err)

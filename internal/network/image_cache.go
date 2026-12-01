@@ -42,7 +42,7 @@ func SaveImage(ctx context.Context, url string) ([]byte, error) {
 	imagePath := filepath.Join(posterDir, imgEncoded)
 
 	// Download image
-	imgData, err := defaultClient.Get(ctx, url)
+	imgData, err := Default().Get(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download image: %w", err)
 	}

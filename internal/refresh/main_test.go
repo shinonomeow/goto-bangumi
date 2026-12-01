@@ -1,7 +1,10 @@
 package refresh
 
 import (
+	"bytes"
 	_ "embed"
+	"io"
+	"net/http"
 	"os"
 	"testing"
 
@@ -73,42 +76,40 @@ var tmdbSearchMakeine []byte
 //go:embed testdata/tmdb_info_241535.json
 var tmdbInfo241535 []byte
 
-// TestMain 设置所有测试缓存
+// TestMain 在所有测试运行前注入内存 mock Transport，替代旧的全局缓存后门
 func TestMain(m *testing.M) {
-	// 设置 RSS 缓存
-	rssURL := "https://mikanani.me/RSS/MyBangumi?token=test"
-	network.SetTestCache(rssURL, rssMybangumiXML)
+	fixtures := map[string][]byte{
+		// RSS 数据
+		"https://mikanani.me/RSS/MyBangumi?token=test":                     rssMybangumiXML,
+		"https://mikanani.me/RSS/Bangumi?bangumiId=3391&subgroupid=370":    rssBangumi3391XML,
 
-	// 设置 Mikan 页面缓存 - FindNewBangumi 测试用
-	network.SetTestCache("https://mikanani.me/Home/Episode/46a4d69be33f6923c3eab31fe70e27b42b57a643", mikan3774HTML) // 弹珠汽水瓶里的千岁同学
-	network.SetTestCache("https://mikanani.me/Home/Episode/123fc0383afd2ccd36f49da3d31f1348c2a029b7", mikan3749HTML) // 跨越种族与你相恋
-	network.SetTestCache("https://mikanani.me/Home/Episode/00e085199ec6226948d9851c7a789ce67ba94c61", mikan3749HTML) // 跨越种族与你相恋 另一集
-	network.SetTestCache("https://mikanani.me/Home/Episode/fa57b5211750399db0c02feac09f8888f4180c3d", mikan3676HTML) // 桃源暗鬼
-	network.SetTestCache("https://mikanani.me/Home/Episode/826e7bd3625020312f68d724c025b2a646ac044d", mikan3784HTML) // 异世界四重奏
-	network.SetTestCache("https://mikanani.me/Home/Episode/8104af2208a83747aab89198f66e2b1e8acfcb05", mikan3784HTML) // 异世界四重奏 合集
-	network.SetTestCache("https://mikanani.me/Home/Episode/d2de7ee4aeb90901df425b2f2b1dd67cf1ad0f5b", mikan3774HTML) // 弹珠汽水瓶里的千岁同学 另一集
+		// Mikan 页面数据 - FindNewBangumi 测试用
+		"https://mikanani.me/Home/Episode/46a4d69be33f6923c3eab31fe70e27b42b57a643": mikan3774HTML,     // 弹珠汽水瓶里的千岁同学
+		"https://mikanani.me/Home/Episode/123fc0383afd2ccd36f49da3d31f1348c2a029b7": mikan3749HTML,     // 跨越种族与你相恋
+		"https://mikanani.me/Home/Episode/00e085199ec6226948d9851c7a789ce67ba94c61": mikan3749HTML,     // 跨越种族与你相恋 另一集
+		"https://mikanani.me/Home/Episode/fa57b5211750399db0c02feac09f8888f4180c3d": mikan3676HTML,     // 桃源暗鬼
+		"https://mikanani.me/Home/Episode/826e7bd3625020312f68d724c025b2a646ac044d": mikan3784HTML,     // 异世界四重奏
+		"https://mikanani.me/Home/Episode/8104af2208a83747aab89198f66e2b1e8acfcb05": mikan3784HTML,     // 异世界四重奏 合集
+		"https://mikanani.me/Home/Episode/d2de7ee4aeb90901df425b2f2b1dd67cf1ad0f5b": mikan3774HTML,     // 弹珠汽水瓶里的千岁同学 另一集
+		"https://mikanani.me/Home/Episode/7c8c41e409922d9f2c34a726c92e77daf05558ff": mikan3774Ep02HTML, // 弹珠汽水瓶里的千岁同学 EP02
 
-	// 设置 Mikan 页面缓存 - TorrentToBangumi 和 CreateBangumi 测试用
-	network.SetTestCache("https://mikanani.me/Home/Episode/7c8c41e409922d9f2c34a726c92e77daf05558ff", mikan3774Ep02HTML) // 弹珠汽水瓶里的千岁同学 EP02
+		// TMDB 搜索数据
+		parser.SearchURL("弹珠汽水瓶里的千岁同学"): tmdbSearchChitose,
+		parser.SearchURL("跨越种族与你相恋"):    tmdbSearchKoikoi,
+		parser.SearchURL("桃源暗鬼"):        tmdbSearchTougen,
+		parser.SearchURL("异世界四重奏"):      tmdbSearchIsekai,
+		parser.SearchURL("异世界四重奏3"):     tmdbSearchIsekai,
+		parser.SearchURL("败犬女主太多了！"):    tmdbSearchMakeine,
 
-	// 设置 TMDB 搜索缓存
-	network.SetTestCache(parser.SearchURL("弹珠汽水瓶里的千岁同学"), tmdbSearchChitose)
-	network.SetTestCache(parser.SearchURL("跨越种族与你相恋"), tmdbSearchKoikoi)
-	network.SetTestCache(parser.SearchURL("桃源暗鬼"), tmdbSearchTougen)
-	network.SetTestCache(parser.SearchURL("异世界四重奏"), tmdbSearchIsekai)
-	// 也缓存去空格版本
-	network.SetTestCache(parser.SearchURL("异世界四重奏3"), tmdbSearchIsekai)
+		// TMDB 详情数据
+		parser.InfoURL(261343, "zh"): tmdbInfo261343, // 弹珠汽水瓶里的千岁同学
+		parser.InfoURL(282662, "zh"): tmdbInfo282662, // 跨越种族与你相恋
+		parser.InfoURL(253811, "zh"): tmdbInfo253811, // 桃源暗鬼
+		parser.InfoURL(87478, "zh"):  tmdbInfo87478,  // 异世界四重奏
+		parser.InfoURL(241535, "zh"): tmdbInfo241535, // 败犬女主太多了！
+	}
 
-	// 设置 TMDB 详情缓存
-	network.SetTestCache(parser.InfoURL(261343, "zh"), tmdbInfo261343) // 弹珠汽水瓶里的千岁同学
-	network.SetTestCache(parser.InfoURL(282662, "zh"), tmdbInfo282662) // 跨越种族与你相恋
-	network.SetTestCache(parser.InfoURL(253811, "zh"), tmdbInfo253811) // 桃源暗鬼
-	network.SetTestCache(parser.InfoURL(87478, "zh"), tmdbInfo87478)   // 异世界四重奏
-
-	// RefreshRSS 测试缓存 - 败犬女主太多了！
-	rss3391URL := "https://mikanani.me/RSS/Bangumi?bangumiId=3391&subgroupid=370"
-	network.SetTestCache(rss3391URL, rssBangumi3391XML)
-	// 所有 episode homepage 都指向同一个 bangumi 页面
+	// RefreshRSS 测试数据 - 败犬女主太多了！所有 episode homepage 都指向同一个 bangumi 页面
 	mikan3391Episodes := []string{
 		"https://mikanani.me/Home/Episode/0651a36393eabaf6aee48624efc951983ebd3156",
 		"https://mikanani.me/Home/Episode/ab30a8030a43ea333b25cc7fb564e33c1b09d5c8",
@@ -125,11 +126,33 @@ func TestMain(m *testing.M) {
 		"https://mikanani.me/Home/Episode/098f3e982c9d9326f4095dcb118f0f4ce6a1e758",
 	}
 	for _, ep := range mikan3391Episodes {
-		network.SetTestCache(ep, mikan3391HTML)
+		fixtures[ep] = mikan3391HTML
 	}
-	network.SetTestCache(parser.SearchURL("败犬女主太多了！"), tmdbSearchMakeine)
-	network.SetTestCache(parser.InfoURL(241535, "zh"), tmdbInfo241535)
 
-	code := m.Run()
-	os.Exit(code)
+	client, err := network.New(
+		network.WithTransport(network.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if body, ok := fixtures[req.URL.String()]; ok {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     http.StatusText(http.StatusOK),
+					Header:     make(http.Header),
+					Body:       io.NopCloser(bytes.NewReader(body)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Status:     http.StatusText(http.StatusNotFound),
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(nil)),
+			}, nil
+		})),
+		network.WithPerHostLimit(0, 0, 0),
+		network.WithRetry(0, 0, 0),
+	)
+	if err != nil {
+		panic(err)
+	}
+	network.SetDefault(client)
+
+	os.Exit(m.Run())
 }

@@ -87,7 +87,7 @@ func NewMikanParser() *MikanParser {
 
 func (p *MikanParser) Parse(ctx context.Context, homepage string) (*model.MikanItem, error) {
 	// Fetch HTML content from the URL
-	client := network.GetRequestClient()
+	client := network.Default()
 	content, err := client.Get(ctx, homepage)
 	if err != nil {
 		// network 层已经返回 NetworkError，直接传递
@@ -99,7 +99,7 @@ func (p *MikanParser) Parse(ctx context.Context, homepage string) (*model.MikanI
 
 func (p *MikanParser) PosterParse(ctx context.Context, homepage string) (string, error) {
 	// Fetch HTML content from the URL
-	client := network.GetRequestClient()
+	client := network.Default()
 	content, err := client.Get(ctx, homepage)
 	if err != nil {
 		return "", err

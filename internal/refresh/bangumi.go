@@ -29,7 +29,7 @@ func New(db *database.DB) *Refresher {
 }
 
 func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torrent {
-	client := network.GetRequestClient()
+	client := network.Default()
 	torrents, err := rss.GetTorrents(ctx, client, url)
 	if err != nil {
 		slog.Error("[getTorrents]从 RSS 获取种子列表失败", "URL", url, "error", err)
@@ -43,7 +43,7 @@ func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torren
 // FindNewBangumi 从 rss 里面看看没有没新的番剧
 func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) {
 	slog.Info("[FindNewBangumi]检查 RSS 是否有新的番剧", "RSS 名称", rssItem.Name)
-	netClient := network.GetRequestClient()
+	netClient := network.Default()
 	torrents, err := rss.GetTorrents(ctx, netClient, rssItem.Link)
 	if err != nil {
 		slog.Error("[FindNewBangumi]从 RSS 获取种子列表失败", "RSS 名称", rssItem.Name, "error", err)

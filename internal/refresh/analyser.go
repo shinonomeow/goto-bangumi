@@ -43,7 +43,7 @@ func OfficialTitleParse(ctx context.Context, torrent *model.Torrent) (*model.Ban
 			title = bangumi.OfficialTitle
 		} else {
 			// 否则使用种子标题
-			title = parser.NewTitleMetaParse().Parse(torrent.Name).Title
+			title = parser.ParseTitle(torrent.Name).Title
 		}
 
 		tmdbInfo, err := tmdbParse.TMDBParse(ctx, title, "zh")
@@ -103,7 +103,7 @@ func FilterTorrent(torrent *model.Torrent,include string,exclude string) bool {
 // TorrentToBangumi 从 torrent 解析出 bangumi 信息,只会反回网络错误
 func TorrentToBangumi(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error) {
 	bangumi, err := OfficialTitleParse(ctx, torrent)
-	metaInfo := parser.NewTitleMetaParse().Parse(torrent.Name)
+	metaInfo := parser.ParseTitle(torrent.Name)
 	// 为空在两种可能
 	// 1. torrent 的名字不太对, 当torrent 名字不对而没法解析的时候, 要显示bangumi
 	// 2. 网络的问题 , 这会导致永远无法出来这个番剧,这是不对的

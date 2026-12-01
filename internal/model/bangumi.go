@@ -67,6 +67,7 @@ type EpisodeMetadata struct {
 	Season       int    `gorm:"default:1;comment:'季度'"`
 	SeasonRaw    string `gorm:"default:'';comment:'季度原名'"`
 	Episode      int    `gorm:"-;comment:'集数'"`
+	EpisodeRaw   string `gorm:"-;comment:'原始集数文本'"`
 	Sub          string `gorm:"default:'';comment:'字幕语言'"`
 	SubType      string `gorm:"default:'';comment:'字幕类型'"`
 	Group        string `gorm:"default:'';comment:'字幕组'"`
@@ -75,12 +76,17 @@ type EpisodeMetadata struct {
 	Source       string `gorm:"default:'';comment:'来源'"`
 	AudioInfo    string `gorm:"default:'';comment:'音频信息'"`
 	VideoInfo    string `gorm:"default:'';comment:'视频信息'"`
-	Version      int `gorm:"-;comment:'版本信息'"`
+	Version      int    `gorm:"-;comment:'版本信息'"`
 	BangumiID    uint   `gorm:"index;comment:'关联的Bangumi ID'"`
 	Collection   bool   `gorm:"-;comment:'是否为合集'"`
 	EpisodeStart int    `gorm:"-;comment:'集数开始'"`
 	EpisodeEnd   int    `gorm:"-;comment:'集数结束'"`
 	Point5       bool   `gorm:"-;comment:'是否为0.5集'"`
+}
+
+// HasEpisode 判断是否解析出有效的单集集数（合集或未匹配集数时返回 false）
+func (e EpisodeMetadata) HasEpisode() bool {
+	return !e.Collection && (e.Episode > 0 || e.EpisodeRaw != "")
 }
 
 // Key 返回用于去重的唯一标识，包含除主键和外键外的所有持久化字段

@@ -175,7 +175,7 @@ func TestGenPath_ParseFailed(t *testing.T) {
 		Group: false,
 	})
 
-	// 测试无法解析集数的情况 - 合集类型会返回 -1
+	// 测试无法解析集数的情况 - 合集类型 Collection 为 true 且 Episode 为 0
 	torrentName := "[字幕组] 番剧名 [全集][1080p].mp4"
 	bangumi := &model.Bangumi{
 		OfficialTitle: "测试番剧",
@@ -190,7 +190,7 @@ func TestGenPath_ParseFailed(t *testing.T) {
 	}
 
 	if meta != nil {
-		t.Logf("meta.Episode = %d (expected -1 for collection)", meta.Episode)
+		t.Logf("meta.Episode = %d, meta.Collection = %v (expected nil for collection)", meta.Episode, meta.Collection)
 	}
 }
 

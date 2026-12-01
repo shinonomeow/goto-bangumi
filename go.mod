@@ -1,14 +1,14 @@
 module goto-bangumi
 
-go 1.25.1
+go 1.26.0
 
 require (
-	github.com/BurntSushi/toml v1.2.1
+	github.com/BurntSushi/toml v1.6.0
 	github.com/anacrolix/torrent v1.59.1
-	github.com/dlclark/regexp2 v1.11.5
 	github.com/glebarez/sqlite v1.11.0
 	github.com/go-resty/resty/v2 v2.16.5
 	github.com/ilyakaznacheev/cleanenv v1.5.0
+	github.com/shinonomeow/AniTitleParser v0.0.0-20261201054550-5875ea12b257
 	golang.org/x/net v0.51.0
 	golang.org/x/sync v0.20.0
 	golang.org/x/time v0.6.0

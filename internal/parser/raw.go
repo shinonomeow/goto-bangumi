@@ -15,24 +15,23 @@ func init() {
 func Init(config *model.RssParserConfig) {
 	if config != nil {
 		ParserConfig = config
+		InitTmdb(config.TmdbAPIKey)
 	}
-	InitTmdb(config.TmdbAPIKey)
+	InitTitleRules()
 }
 
 type RawParse struct{}
 
 func (p *RawParse) Parse(title string) *model.Bangumi {
-	metaParser := NewTitleMetaParse()
-	episode := metaParser.Parse(title)
-	if episode.Episode == -1 {
+	episode := ParseTitle(title)
+	// 合集或未解析出单集集数时返回 nil
+	if !episode.HasEpisode() {
 		return nil
 	}
-	var officialTitle string
-	season := episode.Season
 	return &model.Bangumi{
-		OfficialTitle: officialTitle,
+		OfficialTitle: episode.Title,
 		Year:          episode.Year,
-		Season:        season,
+		Season:        episode.Season,
 		EpsCollect:    false,
 		Offset:        0,
 		IncludeFilter: strings.Join(ParserConfig.Include, ","),

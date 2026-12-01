@@ -62,12 +62,16 @@ func (r *Renamer) Rename(ctx context.Context, torrent *model.Torrent, bangumi *m
 	for _, filePath := range fileList {
 		// 从 file_path 中提取出文件名, 通过 filepath
 		torrentName := filepath.Base(filePath)
+		metaInfo := parser.ParseTitle(torrentName)
 		// 跳过 0.5 集的文件
-		if parser.IsPoint5(torrentName) {
+		if metaInfo.Point5 {
 			slog.Debug("[rename] Skip renaming for 0.5 episode file", "file", torrentName)
 			continue
 		}
-		metaInfo, newPath := GenPath(torrentName, bangumi)
+		newPath := genPathWithMeta(torrentName, metaInfo, bangumi)
+		if newPath == "" {
+			continue
+		}
 		if newPath == filePath {
 			slog.Debug("[rename] File path is the same, no need to rename", "path", filePath)
 			continue

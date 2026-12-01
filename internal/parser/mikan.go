@@ -7,15 +7,77 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
-	"goto-bangumi/internal/parser/patterns"
 	"goto-bangumi/internal/utils"
 
 	"golang.org/x/net/html"
 )
+
+// parseChineseSeasonRune 将中文数字字符（含大写）转换为季度编号
+func parseChineseSeasonRune(r rune) (int, bool) {
+	switch r {
+	case '一', '壹':
+		return 1, true
+	case '二', '贰':
+		return 2, true
+	case '三', '叁':
+		return 3, true
+	case '四', '肆':
+		return 4, true
+	case '五', '伍':
+		return 5, true
+	case '六', '陆':
+		return 6, true
+	case '七', '柒':
+		return 7, true
+	case '八', '捌':
+		return 8, true
+	case '九', '玖':
+		return 9, true
+	case '十':
+		return 10, true
+	default:
+		return 0, false
+	}
+}
+
+// stripMikanSeason 剥离 Mikan 官方标题末尾的季度后缀（如 " 第二季"、" 贰"），不使用正则
+func stripMikanSeason(title string) (string, int) {
+	idx := strings.LastIndexFunc(title, unicode.IsSpace)
+	if idx < 0 {
+		return title, 1
+	}
+	_, spaceSize := utf8.DecodeRuneInString(title[idx:])
+	suffix := title[idx+spaceSize:]
+	prefix := strings.TrimRightFunc(title[:idx], unicode.IsSpace)
+
+	// 匹配末尾 " 贰"
+	if suffix == "贰" {
+		return prefix, 2
+	}
+
+	// 匹配末尾 " 第X季"
+	if strings.HasPrefix(suffix, "第") && strings.HasSuffix(suffix, "季") {
+		inner := strings.TrimSuffix(strings.TrimPrefix(suffix, "第"), "季")
+		if utf8.RuneCountInString(inner) == 1 {
+			r, _ := utf8.DecodeRuneInString(inner)
+			if val, ok := parseChineseSeasonRune(r); ok {
+				return prefix, val
+			}
+			if r >= '1' && r <= '9' {
+				return prefix, int(r - '0')
+			}
+			return prefix, 1
+		}
+	}
+
+	return title, 1
+}
 
 type MikanParser struct{}
 
@@ -75,22 +137,8 @@ func (p *MikanParser) parseHTML(content []byte, pageURL string) (*model.MikanIte
 	if officialTitle == "" {
 		return info, nil // 找不到标题，返回空信息
 	}
-	info.OfficialTitle = strings.TrimSpace(officialTitle)
 	// 去除标题中的季度信息
-	season := patterns.MikanSeasonPattern.FindString(info.OfficialTitle)
-
-	info.Season = 1 // 默认季度为1
-	for _, s := range season {
-		if val, ok := patterns.ChineseNumberMap[string(s)]; ok {
-			info.Season = val
-			break
-		}
-		if val, ok := patterns.ChineseNumberUpperMap[string(s)]; ok {
-			info.Season = val
-			break
-		}
-	}
-	info.OfficialTitle = patterns.MikanSeasonPattern.ReplaceAllString(info.OfficialTitle, "")
+	info.OfficialTitle, info.Season = stripMikanSeason(strings.TrimSpace(officialTitle))
 
 	// 3. 提取封面图片链接
 	info.PosterLink, err = p.extractPosterLink(doc, pageURL)

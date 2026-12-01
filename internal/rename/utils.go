@@ -55,12 +55,21 @@ func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*mode
 
 // GenPath 生成新的文件路径,形如 败犬女主太多了 (2024) S01E02 - Ani.mp4
 func GenPath(torrentName string, bangumi *model.Bangumi) (*model.EpisodeMetadata, string) {
-	metaInfo := parser.NewTitleMetaParse().Parse(torrentName)
-	episode := metaInfo.Episode
-	if episode == -1 {
-		slog.Error("[rename] Failed to parse episode from torrent name", "torrentName", torrentName)
+	metaInfo := parser.ParseTitle(torrentName)
+	newPath := genPathWithMeta(torrentName, metaInfo, bangumi)
+	if newPath == "" {
 		return nil, ""
 	}
+	return metaInfo, newPath
+}
+
+// genPathWithMeta 根据已解析的元数据生成重命名后的目标文件名
+func genPathWithMeta(torrentName string, metaInfo *model.EpisodeMetadata, bangumi *model.Bangumi) string {
+	if metaInfo == nil || !metaInfo.HasEpisode() {
+		slog.Error("[rename] Failed to parse episode from torrent name", "torrentName", torrentName)
+		return ""
+	}
+	episode := metaInfo.Episode
 
 	// offset, 默认是0
 	episode += bangumi.Offset
@@ -87,5 +96,5 @@ func GenPath(torrentName string, bangumi *model.Bangumi) (*model.EpisodeMetadata
 	// 添加文件扩展名
 	newPath += ext
 	// TODO: 字幕文件还要加 chs, cht 等标识
-	return metaInfo, newPath
+	return newPath
 }

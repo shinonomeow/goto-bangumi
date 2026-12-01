@@ -277,6 +277,54 @@ func TestRename_SkipSameFilename(t *testing.T) {
 	}
 }
 
+func TestRename_SkipPoint5(t *testing.T) {
+	// 0.5 特别篇文件应跳过重命名
+	Init(&model.BangumiRenameConfig{
+		Year:  false,
+		Group: false,
+	})
+
+	mockDownloader := downloader.NewMockDownloader()
+	mockConfig := &model.DownloaderConfig{
+		SavePath: "",
+		Type:     "mock",
+	}
+	mockDownloader.Init(mockConfig)
+
+	dlClient := download.NewDownloadClient()
+	dlClient.Init(mockConfig)
+	dlClient.Downloader = mockDownloader
+
+	point5File := "[LoliHouse] 关于我转生变成史莱姆这档事 第三季 / Tensei Shitara Slime Datta Ken 3rd Season - 17.5(65.5) [WebRip 1080p HEVC-10bit AAC][简繁内封字幕].mkv"
+	hash := "skip_point5_test"
+	mockDownloader.AddMockTorrent(hash, &model.TorrentDownloadInfo{
+		SavePath:  "关于我转生变成史莱姆这档事/Season 3",
+		Completed: 1,
+	}, []string{point5File})
+
+	r := New(nil, dlClient)
+	torrent := &model.Torrent{
+		DownloadUID: hash,
+		Name:        point5File,
+	}
+	bangumi := &model.Bangumi{
+		OfficialTitle: "关于我转生变成史莱姆这档事",
+		Season:        3,
+	}
+
+	ctx := context.Background()
+	r.Rename(ctx, torrent, bangumi)
+
+	files, err := dlClient.GetTorrentFiles(ctx, hash)
+	if err != nil {
+		t.Fatalf("GetTorrentFiles() error = %v", err)
+	}
+
+	if len(files) != 1 || files[0] != point5File {
+		t.Errorf("0.5 episode file should not be renamed, got %q", files)
+	}
+}
+
 func TestRename_MixedSubGroups(t *testing.T) {
 	// 测试不同字幕组格式的种子重命名
 	Init(&model.BangumiRenameConfig{

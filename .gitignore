@@ -5,3 +5,15 @@ data
 .zed/
 module
 .worktrees/
+.DS_Store
+
+# webui
+webui/node_modules/
+webui/dist/
+webui/dev-dist/
+webui/.vite/
+webui/*.local
+webui/npm-debug.log*
+webui/pnpm-debug.log*
+webui/yarn-debug.log*
+webui/yarn-error.log*

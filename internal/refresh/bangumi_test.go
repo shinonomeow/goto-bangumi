@@ -239,3 +239,60 @@ func TestRefreshRSS(t *testing.T) {
 		t.Errorf("期望入库 12 个种子，实际 %d 个", len(torrents))
 	}
 }
+
+// TestFindNewBangumi_FilterDirection 验证 RSS 的 IncludeFilter / ExcludeFilter 参数顺序正确
+func TestFindNewBangumi_FilterDirection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rssURL := "https://mikanani.me/RSS/Bangumi?bangumiId=3391&subgroupid=370"
+
+	t.Run("ExcludeFilter 未命中时不应拦截番剧创建", func(t *testing.T) {
+		t.Parallel()
+		memoryDB := ":memory:"
+		db, err := database.NewDB(&memoryDB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+
+		r := New(db)
+		r.FindNewBangumi(ctx, &model.RSSItem{
+			Name:          "败犬女主太多了！",
+			Link:          rssURL,
+			ExcludeFilter: "不存在的排除关键字",
+		})
+
+		bangumis, err := db.ListBangumi()
+		if err != nil {
+			t.Fatalf("查询番剧列表失败: %v", err)
+		}
+		if len(bangumis) == 0 {
+			t.Fatal("ExcludeFilter 未命中任何种子，但 FindNewBangumi 未创建番剧（可能 include/exclude 传反）")
+		}
+	})
+
+	t.Run("IncludeFilter 未命中时应拦截番剧创建", func(t *testing.T) {
+		t.Parallel()
+		memoryDB := ":memory:"
+		db, err := database.NewDB(&memoryDB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+
+		r := New(db)
+		r.FindNewBangumi(ctx, &model.RSSItem{
+			Name:          "败犬女主太多了！",
+			Link:          rssURL,
+			IncludeFilter: "不存在的包含关键字",
+		})
+
+		bangumis, err := db.ListBangumi()
+		if err != nil {
+			t.Fatalf("查询番剧列表失败: %v", err)
+		}
+		if len(bangumis) != 0 {
+			t.Fatalf("IncludeFilter 未命中任何种子，但仍创建了 %d 个番剧", len(bangumis))
+		}
+	})
+}

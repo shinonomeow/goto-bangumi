@@ -62,7 +62,7 @@ func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) 
 		// 先过一下基础 filter
 		if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
 			slog.Debug("[FindNewBangumi]没有找到番剧信息，可能是新的番剧", "种子名称", t.Name, "error", err)
-			if FilterTorrent(t, rssItem.ExcludeFilter, rssItem.IncludeFilter) {
+			if FilterTorrent(t, rssItem.IncludeFilter, rssItem.ExcludeFilter) {
 				// 要进行一个去重, 一些torrent 是没必要都解析的
 				// 进行 metaparser 解析
 				slog.Info("[FindNewBangumi]发现新的番剧", "种子名称", t.Name)

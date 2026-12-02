@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"html"
 	"net/url"
 	"strconv"
 	"strings"
@@ -13,9 +14,14 @@ import (
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
-	"goto-bangumi/internal/utils"
+)
 
-	"golang.org/x/net/html"
+var (
+	bangumiPosterMarker = []byte(`<div class="bangumi-poster`)
+	posterURLPrefix     = []byte(`url('`)
+	bangumiTitleMarker  = []byte(`<p class="bangumi-title"><a`)
+	aCloseTag           = []byte("</a>")
+	rssLinkPrefix       = []byte("/RSS/Bangumi?bangumiId=")
 )
 
 // parseChineseSeasonRune 将中文数字字符（含大写）转换为季度编号
@@ -105,25 +111,22 @@ func (p *MikanParser) PosterParse(ctx context.Context, homepage string) (string,
 		return "", err
 	}
 
-	doc, err := html.Parse(bytes.NewReader(content))
-	if err != nil {
-		return "", &apperrors.ParseError{Err: fmt.Errorf("failed to parse HTML: %w", err)}
-	}
-	return p.extractPosterLink(doc, homepage)
+	return p.extractPosterLink(content, homepage)
 }
 
-// parseHTML 解析 Mikan 网页的 HTML 内容
+// parseHTML 通过字节匹配解析 Mikan 网页的 HTML 内容，避免构建 DOM 树
 func (p *MikanParser) parseHTML(content []byte, pageURL string) (*model.MikanItem, error) {
-	doc, err := html.Parse(bytes.NewReader(content))
-	if err != nil {
-		return nil, &apperrors.ParseError{Err: fmt.Errorf("failed to parse HTML: %w", err)}
-	}
 	info := model.NewMikanItem()
 
+	// 先定位 bangumi-poster 跳过前面无关 HTML，后续标题和 RSS 链接紧随其后
+	if idx := bytes.Index(content, bangumiPosterMarker); idx >= 0 {
+		content = content[idx:]
+	}
+
 	// 1. 查找 RSS 链接并提取 Mikan ID
-	rssLink := p.findRSSLink(doc)
+	rssLink := p.findRSSLink(content)
 	// 没有这个 link , 说明还没有更新
-	if rssLink == "" {
+	if len(rssLink) == 0 {
 		return nil, &apperrors.ParseError{Err: fmt.Errorf("RSS link not found")}
 	}
 	id, err := p.extractMikanID(rssLink)
@@ -133,15 +136,15 @@ func (p *MikanParser) parseHTML(content []byte, pageURL string) (*model.MikanIte
 	info.ID = id
 
 	// 2. 查找 <p class="bangumi-title"> 中的官方标题
-	officialTitle := p.findBangumiTitle(doc)
+	officialTitle := p.findBangumiTitle(content)
 	if officialTitle == "" {
 		return info, nil // 找不到标题，返回空信息
 	}
 	// 去除标题中的季度信息
-	info.OfficialTitle, info.Season = stripMikanSeason(strings.TrimSpace(officialTitle))
+	info.OfficialTitle, info.Season = stripMikanSeason(officialTitle)
 
 	// 3. 提取封面图片链接
-	info.PosterLink, err = p.extractPosterLink(doc, pageURL)
+	info.PosterLink, err = p.extractPosterLink(content, pageURL)
 	if err != nil {
 		return info, err
 	}
@@ -149,55 +152,43 @@ func (p *MikanParser) parseHTML(content []byte, pageURL string) (*model.MikanIte
 	return info, nil
 }
 
-// TODO: 可以直接用字符匹配来优化速度, 但优先度不高, 速度现在能接受
-// findBangumiTitle 查找 <p class="bangumi-title"> 中的文本内容
-func (p *MikanParser) findBangumiTitle(n *html.Node) string {
-	if n.Type == html.ElementNode && n.Data == "p" {
-		if utils.HasClass(n, "bangumi-title") {
-			return utils.GetTextContent(n)
-		}
+// findBangumiTitle 查找 <p class="bangumi-title"><a ...>官方标题</a> 中的文本内容
+func (p *MikanParser) findBangumiTitle(content []byte) string {
+	_, rest, ok := bytes.Cut(content, bangumiTitleMarker)
+	if !ok {
+		return ""
 	}
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if result := p.findBangumiTitle(c); result != "" {
-			return result
-		}
+	_, rest, ok = bytes.Cut(rest, []byte(">"))
+	if !ok {
+		return ""
 	}
-	return ""
+	raw, _, ok := bytes.Cut(rest, aCloseTag)
+	if !ok {
+		return ""
+	}
+	return html.UnescapeString(strings.TrimSpace(string(raw)))
 }
 
-// findRSSLink 查找 <a href="/RSS/Bangumi?bangumiId=..."> 链接
-func (p *MikanParser) findRSSLink(n *html.Node) string {
-	if n.Type == html.ElementNode && n.Data == "a" {
-		href := utils.GetAttr(n, "href")
-		if strings.HasPrefix(href, "/RSS/Bangumi?bangumiId=") {
-			return href
-		}
+// findRSSLink 查找 /RSS/Bangumi?bangumiId=... 链接
+func (p *MikanParser) findRSSLink(content []byte) []byte {
+	idx := bytes.Index(content, rssLinkPrefix)
+	if idx < 0 {
+		return nil
 	}
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if result := p.findRSSLink(c); result != "" {
-			return result
-		}
-	}
-	return ""
+	link, _, _ := bytes.Cut(content[idx:], []byte(`"`))
+	return link
 }
 
-// extractMikanID 从 RSS URL 中提取 Mikan ID（使用 net/url，不用正则）
-func (p *MikanParser) extractMikanID(rssURL string) (int, error) {
+// extractMikanID 从 RSS URL 中提取 Mikan ID
+func (p *MikanParser) extractMikanID(rssURL []byte) (int, error) {
 	// 示例: /RSS/Bangumi?bangumiId=3060&subgroupid=583
-	u, err := url.Parse(rssURL)
-	if err != nil {
-		return 0, &apperrors.ParseError{Err: fmt.Errorf("failed to parse RSS URL: %w", err)}
-	}
-
-	bangumiID := u.Query().Get("bangumiId")
-	// subgroupID := u.Query().Get("subgroupid")
-
-	if bangumiID == "" {
+	raw, _, _ := bytes.Cut(bytes.TrimPrefix(rssURL, rssLinkPrefix), []byte("&"))
+	if len(raw) == 0 {
 		return 0, &apperrors.ParseError{Err: fmt.Errorf("bangumiId not found in URL")}
 	}
 
 	// 转换为整数返回
-	id, err := strconv.Atoi(bangumiID)
+	id, err := strconv.Atoi(string(raw))
 	if err != nil {
 		return 0, &apperrors.ParseError{Err: fmt.Errorf("invalid bangumiId: %w", err)}
 	}
@@ -205,42 +196,31 @@ func (p *MikanParser) extractMikanID(rssURL string) (int, error) {
 }
 
 // extractPosterLink 提取封面图片链接
-func (p *MikanParser) extractPosterLink(n *html.Node, pageURL string) (string, error) {
-	// 查找 <div class="bangumi-poster" style="background-image: url('...')">
-	posterDiv := p.findBangumiPoster(n)
-	if posterDiv == "" {
+func (p *MikanParser) extractPosterLink(content []byte, pageURL string) (string, error) {
+	// 查找 <div class="bangumi-poster..." style="background-image: url('...')">
+	_, rest, ok := bytes.Cut(content, bangumiPosterMarker)
+	if !ok {
 		return "", &apperrors.ParseError{Err: fmt.Errorf("bangumi-poster div not found")}
 	}
-
-	// 从 style 属性中提取 URL
-	// 示例: "background-image: url('/images/Bangumi/...')"
-	posterLink := utils.ExtractURLFromStyle(posterDiv)
-	if posterLink == "" {
+	_, rest, ok = bytes.Cut(rest, posterURLPrefix)
+	if !ok {
 		return "", &apperrors.ParseError{Err: fmt.Errorf("poster URL not found in style")}
-	} // 解析根域名
+	}
+	raw, _, ok := bytes.Cut(rest, []byte("'"))
+	if !ok || len(raw) == 0 {
+		return "", &apperrors.ParseError{Err: fmt.Errorf("poster URL not found in style")}
+	}
+	raw, _, _ = bytes.Cut(raw, []byte("?"))
+	posterLink := string(raw)
+
+	// 解析根域名
 	u, err := url.Parse(pageURL)
 	if err != nil {
 		return posterLink, &apperrors.ParseError{Err: fmt.Errorf("failed to parse page URL: %w", err)}
 	}
 	// 拼接完整 URL
-	posterLink = strings.Split(posterLink, "?")[0]
 	if strings.HasPrefix(posterLink, "/") {
-		return fmt.Sprintf("https://%s%s", u.Host, posterLink), nil
+		return "https://" + u.Host + posterLink, nil
 	}
 	return posterLink, nil
-}
-
-// findBangumiPoster 查找 <div class="bangumi-poster"> 的 style 属性
-func (p *MikanParser) findBangumiPoster(n *html.Node) string {
-	if n.Type == html.ElementNode && n.Data == "div" {
-		if utils.HasClass(n, "bangumi-poster") {
-			return utils.GetAttr(n, "style")
-		}
-	}
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if result := p.findBangumiPoster(c); result != "" {
-			return result
-		}
-	}
-	return ""
 }

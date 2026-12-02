@@ -1,11 +1,8 @@
 package parser
 
 import (
-	"bytes"
 	_ "embed"
 	"testing"
-
-	"golang.org/x/net/html"
 )
 
 //go:embed testdata/mikan_3599.html
@@ -32,8 +29,7 @@ func BenchmarkFindRSSLink(b *testing.B) {
 	for _, bm := range benchmarks {
 		b.Run(bm.name, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
-				doc, _ := html.Parse(bytes.NewReader(bm.htmlData))
-				_ = parser.findRSSLink(doc)
+				_ = parser.findRSSLink(bm.htmlData)
 			}
 		})
 	}
@@ -45,8 +41,30 @@ func BenchmarkFindRSSLink_Parallel(b *testing.B) {
 
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			doc, _ := html.Parse(bytes.NewReader(benchMikan3751HTML))
-			_ = parser.findRSSLink(doc)
+			_ = parser.findRSSLink(benchMikan3751HTML)
 		}
 	})
+}
+
+// BenchmarkParseHTML 测试完整页面解析性能（RSS + 标题 + 封面）
+func BenchmarkParseHTML(b *testing.B) {
+	parser := NewMikanParser()
+	const pageURL = "https://mikanani.me/Home/Episode/8c94c1699735481c8b2b18dba38908042f53adcc"
+
+	benchmarks := []struct {
+		name     string
+		htmlData []byte
+	}{
+		{"mikan_3599", benchMikan3599HTML},
+		{"mikan_3751", benchMikan3751HTML},
+		{"mikan_3790", benchMikan3790HTML},
+	}
+
+	for _, bm := range benchmarks {
+		b.Run(bm.name, func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				_, _ = parser.parseHTML(bm.htmlData, pageURL)
+			}
+		})
+	}
 }

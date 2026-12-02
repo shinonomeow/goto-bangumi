@@ -12,7 +12,8 @@ import (
 	"time"
 
 	clouddrive "goto-bangumi/gen"
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/apperrors"
+	"goto-bangumi/internal/conf"
 
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
@@ -61,7 +62,7 @@ type cloudDriveOfflineMeta struct {
 type CloudDriveDownloader struct {
 	conn        *grpc.ClientConn
 	rpc         clouddrive.CloudDriveFileSrvClient
-	config      *model.DownloaderConfig
+	config      *conf.DownloaderConfig
 	token       string
 	savePath    string
 	cloudName   string
@@ -89,7 +90,7 @@ func NewCloudDriveDownloader() *CloudDriveDownloader {
 
 // Init creates the gRPC connection (with default per-RPC timeout, rate-limit and Bearer auth interceptors)
 // and stores the API token.
-func (d *CloudDriveDownloader) Init(config *model.DownloaderConfig) error {
+func (d *CloudDriveDownloader) Init(config *conf.DownloaderConfig) error {
 	if config == nil {
 		return fmt.Errorf("config cannot be nil")
 	}
@@ -210,10 +211,10 @@ func (d *CloudDriveDownloader) resolvePath(p string) string {
 // 首次启动检查通过后会固化 savePath、cloudName、cloudAcctID 与限速器；
 func (d *CloudDriveDownloader) Check(ctx context.Context) error {
 	if d.token == "" {
-		return fmt.Errorf("[CloudDrive2] API token 为空，请配置 token")
+		return apperrors.New(apperrors.ErrConfig, "[CloudDrive2] API token 为空，请配置 token")
 	}
 	if d.savePath == "" {
-		return fmt.Errorf("[CloudDrive2] SavePath 为空，请配置下载路径")
+		return apperrors.New(apperrors.ErrConfig, "[CloudDrive2] SavePath 为空，请配置下载路径")
 	}
 
 	// 优先通过 FindFileByPath 校验 SavePath 已存在并直接提取内嵌 CloudAPI
@@ -223,25 +224,25 @@ func (d *CloudDriveDownloader) Check(ctx context.Context) error {
 	})
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
-			return fmt.Errorf("[CloudDrive2] SavePath 不存在，请先手动创建目录: %s", d.savePath)
+			return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 不存在，请先手动创建目录: %s", d.savePath), apperrors.ErrConfig)
 		}
-		return rpcError(ctx, "CloudDrive2 FindFileByPath", err)
+		return classifyGRPC(ctx, "CloudDrive2 FindFileByPath", err)
 	}
 	if !f.GetIsDirectory() {
-		return fmt.Errorf("[CloudDrive2] SavePath 不是目录: %s", d.savePath)
+		return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 不是目录: %s", d.savePath), apperrors.ErrConfig)
 	}
 	if f.GetReadOnly() {
-		return fmt.Errorf("[CloudDrive2] SavePath 所在云盘为只读: %s", f.GetFullPathName())
+		return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 所在云盘为只读: %s", f.GetFullPathName()), apperrors.ErrConfig)
 	}
 	if !f.GetCanOfflineDownload() {
-		return fmt.Errorf("[CloudDrive2] SavePath 不支持离线下载: %s", f.GetFullPathName())
+		return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 不支持离线下载: %s", f.GetFullPathName()), apperrors.ErrConfig)
 	}
 
 	canonicalPath := f.GetFullPathName()
 
 	ca := f.GetCloudAPI()
 	if ca == nil || ca.GetName() == "" || ca.GetUserName() == "" {
-		return fmt.Errorf("[CloudDrive2] SavePath 未返回云盘账号信息: %s", canonicalPath)
+		return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 未返回云盘账号信息: %s", canonicalPath), apperrors.ErrConfig)
 	}
 
 	// 运行期间的重复 Check 只验证连通性与路径权限，不再改写已初始化字段，保证运行期只读安全
@@ -290,7 +291,7 @@ func (d *CloudDriveDownloader) ensureFolder(ctx context.Context, fullPath string
 		FolderName: name,
 	})
 	if err != nil {
-		return rpcError(ctx, "CloudDrive2 CreateFolder", err)
+		return classifyGRPC(ctx, "CloudDrive2 CreateFolder", err)
 	}
 	if !res.GetResult().GetSuccess() {
 		return fmt.Errorf("[CloudDrive2] create folder %s failed: %s", fullPath, res.GetResult().GetErrorMessage())
@@ -304,7 +305,7 @@ func (d *CloudDriveDownloader) ensureFolder(ctx context.Context, fullPath string
 // 1. 乐观模式：先直接提交 AddOfflineFiles，仅当返回 codes.NotFound（目标目录不存在）时调用 CreateFolder（原生递归幂等）补建并重试一次
 // 2. 逐条提交磁力（Hybrid V1+V2 与纯 V1 均直接支持），并传 CheckFolderAfterSecs 自动刷新目标目录缓存
 // 3. 记录 hash -> targetFolder，供后续 ListTorrents / GetTorrentFiles 定位
-func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) (string, error) {
+func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo, savePath string) (string, error) {
 	if torrentInfo.MagnetURI == "" {
 		return "", fmt.Errorf("[CloudDrive2] magnet URI required for offline download")
 	}
@@ -325,7 +326,7 @@ func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *model.Torre
 		result, err = d.rpc.AddOfflineFiles(ctx, req)
 	}
 	if err != nil {
-		return "", rpcError(ctx, "CloudDrive2 AddOfflineFiles", err)
+		return "", classifyGRPC(ctx, "CloudDrive2 AddOfflineFiles", err)
 	}
 	if !result.GetSuccess() {
 		return "", fmt.Errorf("[CloudDrive2] add offline failed: %s", result.GetErrorMessage())
@@ -356,7 +357,7 @@ func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context) ([]*clouddr
 			Page:           page,
 		})
 		if err != nil {
-			return nil, rpcError(ctx, "CloudDrive2 ListAllOfflineFiles", err)
+			return nil, classifyGRPC(ctx, "CloudDrive2 ListAllOfflineFiles", err)
 		}
 		files := res.GetOfflineFiles()
 		all = append(all, files...)
@@ -371,13 +372,13 @@ func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context) ([]*clouddr
 // 实测中 115open 会出现 status=OFFLINE_DOWNLOADING 但 percendDone=100.0% 的中间态，
 // 因此严格以 OFFLINE_FINISHED 判断完成，OFFLINE_ERROR 标记为 DownloadStatusError。
 // 同时缓存 hash -> (FileId, Name)，供后续 GetTorrentFiles 直接定位落盘目录。
-func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error) {
+func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*TorrentDownloadInfo, error) {
 	files, err := d.listOfflineFiles(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	result := make([]*model.TorrentDownloadInfo, 0, len(files))
+	result := make([]*TorrentDownloadInfo, 0, len(files))
 
 	d.mu.Lock()
 	for _, f := range files {
@@ -391,19 +392,19 @@ func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*model.Torre
 			name:   f.GetName(),
 		}
 
-		info := &model.TorrentDownloadInfo{
+		info := &TorrentDownloadInfo{
 			Hash:     hash,
 			Name:     f.GetName(),
 			SavePath: folder,
-			Status:   model.DownloadStatusDownloading,
+			Status:   DownloadStatusDownloading,
 			ETA:      -1,
 		}
 		switch f.GetStatus() {
 		case clouddrive.OfflineFileStatus_OFFLINE_FINISHED:
-			info.Status = model.DownloadStatusCompleted
+			info.Status = DownloadStatusCompleted
 			info.ETA = 0
 		case clouddrive.OfflineFileStatus_OFFLINE_ERROR:
-			info.Status = model.DownloadStatusError
+			info.Status = DownloadStatusError
 		}
 		result = append(result, info)
 	}
@@ -441,7 +442,7 @@ func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string)
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("[CloudDrive2] offline task not found: %s", hash)
+			return nil, apperrors.Mark(fmt.Errorf("[CloudDrive2] offline task not found: %s", hash), apperrors.ErrNotFound)
 		}
 		d.mu.Lock()
 		d.offlineMeta[lowerHash] = cloudDriveOfflineMeta{
@@ -472,7 +473,7 @@ func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string)
 		}
 	}
 	if target == nil {
-		return nil, fmt.Errorf("[CloudDrive2] downloaded entry not found in %s (name=%q, fileId=%q)", baseFolder, taskName, fileID)
+		return nil, apperrors.Mark(fmt.Errorf("[CloudDrive2] downloaded entry not found in %s (name=%q, fileId=%q)", baseFolder, taskName, fileID), apperrors.ErrNotFound)
 	}
 
 	if !target.GetIsDirectory() {
@@ -509,7 +510,7 @@ func (d *CloudDriveDownloader) listSubFiles(ctx context.Context, dirPath string,
 		ForceRefresh: forceRefresh,
 	})
 	if err != nil {
-		return nil, rpcError(ctx, "CloudDrive2 GetSubFiles", err)
+		return nil, classifyGRPC(ctx, "CloudDrive2 GetSubFiles", err)
 	}
 
 	var all []*clouddrive.CloudDriveFile
@@ -519,7 +520,7 @@ func (d *CloudDriveDownloader) listSubFiles(ctx context.Context, dirPath string,
 			break
 		}
 		if err != nil {
-			return nil, rpcError(ctx, "CloudDrive2 GetSubFiles", err)
+			return nil, classifyGRPC(ctx, "CloudDrive2 GetSubFiles", err)
 		}
 		all = append(all, reply.GetSubFiles()...)
 	}
@@ -533,7 +534,7 @@ func (d *CloudDriveDownloader) moveFiles(ctx context.Context, resolvedPaths []st
 		DestPath:     destPath,
 	})
 	if err != nil {
-		return rpcError(ctx, "CloudDrive2 MoveFile", err)
+		return classifyGRPC(ctx, "CloudDrive2 MoveFile", err)
 	}
 	if !result.GetSuccess() {
 		return fmt.Errorf("[CloudDrive2] move failed: %s", result.GetErrorMessage())
@@ -599,7 +600,7 @@ func (d *CloudDriveDownloader) Rename(ctx context.Context, torrentHash, oldPath,
 			NewName:     newName,
 		})
 		if err != nil {
-			return rpcError(ctx, "CloudDrive2 RenameFile", err)
+			return classifyGRPC(ctx, "CloudDrive2 RenameFile", err)
 		}
 		if !result.GetSuccess() {
 			return fmt.Errorf("[CloudDrive2] rename failed: %s", result.GetErrorMessage())
@@ -652,7 +653,7 @@ func (d *CloudDriveDownloader) Delete(ctx context.Context, hashes []string) erro
 		DeleteFiles:    true,
 	})
 	if err != nil {
-		return rpcError(ctx, "CloudDrive2 RemoveOfflineFiles", err)
+		return classifyGRPC(ctx, "CloudDrive2 RemoveOfflineFiles", err)
 	}
 	if !result.GetSuccess() {
 		return fmt.Errorf("[CloudDrive2] delete failed: %s", result.GetErrorMessage())

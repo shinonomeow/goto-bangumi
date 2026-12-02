@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
@@ -22,9 +23,9 @@ import (
 // 4. 任何下载器错误、文件列表为空或全部文件无法解析集数时直接返回错误（由上层决定是否重试，绝不静默跳过）
 // 5. 成功返回 nil 后，由上层把数据库内 torrent 的状态更新为已重命名
 
-var renameConfig = &model.BangumiRenameConfig{}
+var renameConfig = &conf.BangumiRenameConfig{}
 
-func Init(cfg *model.BangumiRenameConfig) {
+func Init(cfg *conf.BangumiRenameConfig) {
 	renameConfig = cfg
 }
 

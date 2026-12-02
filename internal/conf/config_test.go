@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"goto-bangumi/internal/model"
 )
 
 func useTempConfig(t *testing.T) string {
@@ -113,7 +111,7 @@ func TestUpdateWritesTomlConfig(t *testing.T) {
 		t.Fatalf("Init() error = %v", err)
 	}
 
-	if err := Update(func(c *model.Config) {
+	if err := Update(func(c *Config) {
 		c.Program.DebugEnable = true
 		c.Notification.ChatID = "12345"
 	}); err != nil {

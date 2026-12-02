@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
 )
@@ -12,7 +13,7 @@ import (
 // setupMockClient 创建用于测试的 mock download client
 func setupMockClient() *download.DownloadClient {
 	mockDownloader := download.NewMockDownloader()
-	mockConfig := &model.DownloaderConfig{
+	mockConfig := &conf.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
 	}
@@ -27,7 +28,7 @@ func setupMockClient() *download.DownloadClient {
 func TestRename_SingleFile(t *testing.T) {
 	// 我推的孩子 Season 2, 单个文件
 	// 种子名: [Dynamis One] [Oshi no Ko] - 26 (ABEMA 1920x1080 AVC AAC MP4) [8DF340A3].mp4
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
 	})
@@ -65,7 +66,7 @@ func TestRename_SingleFile(t *testing.T) {
 
 func TestRename_SingleFileWithYearAndGroup(t *testing.T) {
 	// 同一个种子,但开启年份和字幕组
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  true,
 		Group: true,
 	})
@@ -101,7 +102,7 @@ func TestRename_SingleFileWithYearAndGroup(t *testing.T) {
 func TestRename_MultipleFiles(t *testing.T) {
 	// 与游戏中心的少女异文化交流的故事, 12集合集
 	// 种子文件路径带目录前缀,Rename 应该取 filepath.Base 再生成新路径
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
 	})
@@ -145,14 +146,14 @@ func TestRename_MultipleFiles(t *testing.T) {
 
 func TestRename_WithOffset(t *testing.T) {
 	// 模拟第二季偏移量场景: 种子里集数是14, 偏移-12 后变成 E02
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
 	})
 
 	// 手动设置 mock 数据
 	mockDownloader := download.NewMockDownloader()
-	mockConfig := &model.DownloaderConfig{
+	mockConfig := &conf.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
 	}
@@ -164,9 +165,9 @@ func TestRename_WithOffset(t *testing.T) {
 
 	// 通过 Add 方法添加自定义种子
 	hash := "abc123test"
-	mockDownloader.AddMockTorrent(hash, &model.TorrentDownloadInfo{
+	mockDownloader.AddMockTorrent(hash, &download.TorrentDownloadInfo{
 		SavePath:  "转生贵族靠鉴定技能一飞冲天/Season 2",
-		Status:   model.DownloadStatusCompleted,
+		Status:   download.DownloadStatusCompleted,
 	}, []string{
 		"[ANi] 转生贵族靠鉴定技能一飞冲天 - 14 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4",
 	})
@@ -198,7 +199,7 @@ func TestRename_WithOffset(t *testing.T) {
 
 func TestRename_NilBangumi_FallbackToGetBangumi(t *testing.T) {
 	// bangumi 为 nil 时, Rename 会调用 getBangumi 从路径解析
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
 	})
@@ -228,13 +229,13 @@ func TestRename_NilBangumi_FallbackToGetBangumi(t *testing.T) {
 
 func TestRename_SkipSameFilename(t *testing.T) {
 	// 如果新路径和旧路径相同, 应该跳过重命名
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
 	})
 
 	mockDownloader := download.NewMockDownloader()
-	mockConfig := &model.DownloaderConfig{
+	mockConfig := &conf.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
 	}
@@ -247,9 +248,9 @@ func TestRename_SkipSameFilename(t *testing.T) {
 	// 文件名已经是目标格式
 	alreadyRenamed := "败犬女主太多了 S01E02.mp4"
 	hash := "skip_same_test"
-	mockDownloader.AddMockTorrent(hash, &model.TorrentDownloadInfo{
+	mockDownloader.AddMockTorrent(hash, &download.TorrentDownloadInfo{
 		SavePath:  "败犬女主太多了/Season 1",
-		Status:   model.DownloadStatusCompleted,
+		Status:   download.DownloadStatusCompleted,
 	}, []string{alreadyRenamed})
 
 	r := New(nil, dlClient)
@@ -278,13 +279,13 @@ func TestRename_SkipSameFilename(t *testing.T) {
 
 func TestRename_SkipPoint5(t *testing.T) {
 	// 0.5 特别篇文件应跳过重命名
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
 	})
 
 	mockDownloader := download.NewMockDownloader()
-	mockConfig := &model.DownloaderConfig{
+	mockConfig := &conf.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
 	}
@@ -296,9 +297,9 @@ func TestRename_SkipPoint5(t *testing.T) {
 
 	point5File := "[LoliHouse] 关于我转生变成史莱姆这档事 第三季 / Tensei Shitara Slime Datta Ken 3rd Season - 17.5(65.5) [WebRip 1080p HEVC-10bit AAC][简繁内封字幕].mkv"
 	hash := "skip_point5_test"
-	mockDownloader.AddMockTorrent(hash, &model.TorrentDownloadInfo{
+	mockDownloader.AddMockTorrent(hash, &download.TorrentDownloadInfo{
 		SavePath:  "关于我转生变成史莱姆这档事/Season 3",
-		Status:   model.DownloadStatusCompleted,
+		Status:   download.DownloadStatusCompleted,
 	}, []string{point5File})
 
 	r := New(nil, dlClient)
@@ -326,13 +327,13 @@ func TestRename_SkipPoint5(t *testing.T) {
 
 func TestRename_MixedSubGroups(t *testing.T) {
 	// 测试不同字幕组格式的种子重命名
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  true,
 		Group: true,
 	})
 
 	mockDownloader := download.NewMockDownloader()
-	mockConfig := &model.DownloaderConfig{
+	mockConfig := &conf.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
 	}
@@ -398,9 +399,9 @@ func TestRename_MixedSubGroups(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mockDownloader.AddMockTorrent(tt.hash, &model.TorrentDownloadInfo{
+			mockDownloader.AddMockTorrent(tt.hash, &download.TorrentDownloadInfo{
 				SavePath:  tt.bangumi.OfficialTitle + "/Season 1",
-				Status:   model.DownloadStatusCompleted,
+				Status:   download.DownloadStatusCompleted,
 			}, []string{tt.file})
 
 			r := New(nil, dlClient)

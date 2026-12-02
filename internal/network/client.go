@@ -22,7 +22,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"goto-bangumi/internal/apperrors"
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
 
 // 默认网络配置
@@ -40,7 +40,7 @@ const (
 )
 
 type options struct {
-	proxyCfg       *model.ProxyConfig
+	proxyCfg       *conf.ProxyConfig
 	baseTransport  http.RoundTripper
 	tlsConfig      *tls.Config
 	timeout        time.Duration
@@ -77,7 +77,7 @@ func defaultOptions() options {
 type Option func(*options)
 
 // WithProxy 配置 HTTP/HTTPS/SOCKS5 代理。
-func WithProxy(cfg *model.ProxyConfig) Option {
+func WithProxy(cfg *conf.ProxyConfig) Option {
 	return func(o *options) {
 		o.proxyCfg = cfg
 	}
@@ -272,7 +272,7 @@ func (c *Client) Close() {
 }
 
 // Get 执行带内存缓存和 singleflight 去重的 HTTP GET 请求。
-// 调用方 ctx 取消返回 ctx.Err()；传输失败或非 2xx 状态码返回 *apperrors.NetworkError。
+// 调用方 ctx 取消返回 ctx.Err()；其余错误按 errors.go 的约定打 Kind 标签。
 func (c *Client) Get(ctx context.Context, rawURL string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -292,6 +292,10 @@ func (c *Client) Get(ctx context.Context, rawURL string) ([]byte, error) {
 
 		body, err := c.fetch(reqCtx, rawURL)
 		if err != nil {
+			// reqCtx 脱离了调用方取消信号，它结束只可能是 Client 自身超时，属于暂时性故障
+			if reqCtx.Err() != nil {
+				return nil, apperrors.Mark(fmt.Errorf("GET %s: timeout after %s: %w", rawURL, c.timeout, err), apperrors.ErrTransient)
+			}
 			return nil, err
 		}
 		if c.cache != nil {
@@ -314,7 +318,7 @@ func (c *Client) Get(ctx context.Context, rawURL string) ([]byte, error) {
 func (c *Client) fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, &apperrors.NetworkError{Err: fmt.Errorf("create GET request: %w", err)}
+		return nil, fmt.Errorf("create GET request: %w", err)
 	}
 	return c.doAndRead(ctx, req)
 }
@@ -326,7 +330,7 @@ func (c *Client) GetJSON(ctx context.Context, rawURL string, dst any) error {
 		return err
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return &apperrors.ParseError{Err: fmt.Errorf("decode JSON from %s: %w", rawURL, err)}
+		return fmt.Errorf("decode JSON from %s: %w", rawURL, err)
 	}
 	return nil
 }
@@ -340,7 +344,7 @@ func (c *Client) PostForm(ctx context.Context, rawURL string, fields map[string]
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, &apperrors.NetworkError{Err: fmt.Errorf("create POST form request: %w", err)}
+		return nil, fmt.Errorf("create POST form request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	return c.doAndRead(ctx, req)
@@ -371,7 +375,7 @@ func (c *Client) PostMultipart(ctx context.Context, rawURL string, fields map[st
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(buf.Bytes()))
 	if err != nil {
-		return nil, &apperrors.NetworkError{Err: fmt.Errorf("create POST multipart request: %w", err)}
+		return nil, fmt.Errorf("create POST multipart request: %w", err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	return c.doAndRead(ctx, req)
@@ -380,29 +384,18 @@ func (c *Client) PostMultipart(ctx context.Context, rawURL string, fields map[st
 func (c *Client) doAndRead(ctx context.Context, req *http.Request) ([]byte, error) {
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, &apperrors.NetworkError{Err: fmt.Errorf("%s %s failed: %w", req.Method, req.URL, err)}
+		// http.Client.Do 返回的 *url.Error 已包含 method 和 URL
+		return nil, TransportError(ctx, err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, &apperrors.NetworkError{
-			Err:        fmt.Errorf("read response body: %w", err),
-			StatusCode: resp.StatusCode,
-		}
+		return nil, TransportError(ctx, fmt.Errorf("%s %s: read response body: %w", req.Method, req.URL.Redacted(), err))
 	}
 
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, &apperrors.NetworkError{
-			Err:        fmt.Errorf("HTTP %d: %s", resp.StatusCode, resp.Status),
-			StatusCode: resp.StatusCode,
-		}
+	if err := CheckStatus(req, resp.StatusCode); err != nil {
+		return nil, err
 	}
 
 	return body, nil

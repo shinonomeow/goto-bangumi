@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"slices"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
 
 type programConfigDTO struct {
@@ -66,7 +66,7 @@ type configDTO struct {
 	Proxy        proxyConfigDTO        `json:"proxy"`
 }
 
-func configToDTO(cfg *model.Config) configDTO {
+func configToDTO(cfg *conf.Config) configDTO {
 	include := slices.Clone(cfg.Parser.Include)
 	if include == nil {
 		include = []string{}
@@ -122,13 +122,13 @@ func configToDTO(cfg *model.Config) configDTO {
 	}
 }
 
-func applyConfigDTO(dst *model.Config, src configDTO) {
+func applyConfigDTO(dst *conf.Config, src configDTO) {
 	// 保留登录密码，仅允许通过 /api/v1/auth/update 修改
 	dst.Program.RssTime = src.Program.RssTime
 	dst.Program.WebuiPort = src.Program.WebuiPort
 	dst.Program.DebugEnable = src.Program.DebugEnable
 
-	dst.Downloader = model.DownloaderConfig{
+	dst.Downloader = conf.DownloaderConfig{
 		Type:      src.Downloader.Type,
 		SavePath:  src.Downloader.Path,
 		MediaPath: src.Downloader.MediaPath,
@@ -137,7 +137,7 @@ func applyConfigDTO(dst *model.Config, src configDTO) {
 		Token:     src.Downloader.Token,
 	}
 
-	dst.Parser = model.RssParserConfig{
+	dst.Parser = conf.RssParserConfig{
 		Enable:         src.RSSParser.Enable,
 		Filter:         slices.Clone(src.RSSParser.Filter),
 		Include:        slices.Clone(src.RSSParser.Include),
@@ -146,7 +146,7 @@ func applyConfigDTO(dst *model.Config, src configDTO) {
 		TmdbAPIKey:     src.RSSParser.TmdbAPIKey,
 	}
 
-	dst.Rename = model.BangumiRenameConfig{
+	dst.Rename = conf.BangumiRenameConfig{
 		Enable:       src.Rename.Enable,
 		EpsComplete:  src.Rename.EpsComplete,
 		RenameMethod: src.Rename.RenameMethod,
@@ -154,14 +154,14 @@ func applyConfigDTO(dst *model.Config, src configDTO) {
 		Group:        src.Rename.Group,
 	}
 
-	dst.Notification = model.NotificationConfig{
+	dst.Notification = conf.NotificationConfig{
 		Enable: src.Notification.Enable,
 		Type:   src.Notification.Type,
 		Token:  src.Notification.Token,
 		ChatID: src.Notification.ChatID,
 	}
 
-	dst.Proxy = model.ProxyConfig{
+	dst.Proxy = conf.ProxyConfig{
 		Enable:   src.Proxy.Enable,
 		Type:     src.Proxy.Type,
 		Host:     src.Proxy.Host,
@@ -186,7 +186,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid config payload", "配置参数格式错误")
 		return
 	}
-	if err := s.updateConfig(func(c *model.Config) {
+	if err := s.updateConfig(func(c *conf.Config) {
 		applyConfigDTO(c, body)
 	}); err != nil {
 		slog.Error("[api] 更新配置失败", "error", err)
@@ -202,7 +202,7 @@ func (s *Server) handleTestNotification(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotAcceptable, "Invalid notification payload", "通知配置格式错误")
 		return
 	}
-	cfg := &model.NotificationConfig{
+	cfg := &conf.NotificationConfig{
 		Enable: body.Enable,
 		Type:   body.Type,
 		Token:  body.Token,

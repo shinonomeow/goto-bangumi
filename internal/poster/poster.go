@@ -22,7 +22,6 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/network"
 )
 
@@ -131,35 +130,24 @@ func (s *Store) httpClient() *network.Client {
 func (s *Store) download(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, &apperrors.NetworkError{Err: fmt.Errorf("create poster request: %w", err)}
+		return nil, fmt.Errorf("create poster request: %w", err)
 	}
 
 	// 直接调用 client.Do：跳过 HTTP 内存缓存，但自动复用代理、按站点限速与重试
+	// 错误分类复用 network 的约定（传输失败/429/5xx 可重试，404 为 NotFound 等）
 	resp, err := s.httpClient().Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, &apperrors.NetworkError{Err: fmt.Errorf("download poster %s: %w", rawURL, err)}
+		return nil, network.TransportError(ctx, fmt.Errorf("download poster: %w", err))
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, &apperrors.NetworkError{
-			Err:        fmt.Errorf("download poster %s: HTTP %d", rawURL, resp.StatusCode),
-			StatusCode: resp.StatusCode,
-		}
+	if err := network.CheckStatus(req, resp.StatusCode); err != nil {
+		return nil, fmt.Errorf("download poster: %w", err)
 	}
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, &apperrors.NetworkError{
-			Err:        fmt.Errorf("read poster body: %w", err),
-			StatusCode: resp.StatusCode,
-		}
+		return nil, network.TransportError(ctx, fmt.Errorf("read poster body: %w", err))
 	}
 
 	if !isImage(data) {

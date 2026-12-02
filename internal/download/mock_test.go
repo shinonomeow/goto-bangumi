@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
 
 func newTestMock(t *testing.T) *MockDownloader {
 	t.Helper()
 	d := NewMockDownloader()
-	err := d.Init(&model.DownloaderConfig{
+	err := d.Init(&conf.DownloaderConfig{
 		Type:     "mock",
 		SavePath: "/downloads/Bangumi",
 		Host:     "127.0.0.1:8080",
@@ -22,7 +22,7 @@ func newTestMock(t *testing.T) *MockDownloader {
 	return d
 }
 
-func findInList(items []*model.TorrentDownloadInfo, hash string) *model.TorrentDownloadInfo {
+func findInList(items []*TorrentDownloadInfo, hash string) *TorrentDownloadInfo {
 	for _, item := range items {
 		if strings.EqualFold(item.Hash, hash) {
 			return item
@@ -63,7 +63,7 @@ func TestMockDownloader_PreloadedData(t *testing.T) {
 		if info == nil {
 			t.Fatalf("preloaded torrent %s missing from ListTorrents", hash)
 		}
-		if info.Status != model.DownloadStatusCompleted {
+		if info.Status != DownloadStatusCompleted {
 			t.Errorf("preloaded torrent %s Status = %d, want DownloadStatusCompleted", hash, info.Status)
 		}
 		if info.ETA != 0 {
@@ -84,7 +84,7 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 	d := newTestMock(t)
 	ctx := context.Background()
 
-	torrentInfo := &model.TorrentInfo{
+	torrentInfo := &TorrentInfo{
 		Name:       "Test Anime - 01",
 		InfoHashV1: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
 		InfoHashV2: "ffff6666777788889999000011112222333344445555666677778888",
@@ -109,7 +109,7 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 	if info == nil {
 		t.Fatalf("added torrent %s missing from ListTorrents", hash)
 	}
-	if info.Status != model.DownloadStatusDownloading {
+	if info.Status != DownloadStatusDownloading {
 		t.Errorf("query 1: Status=%d, want downloading", info.Status)
 	}
 	if info.ETA != 200 {
@@ -119,7 +119,7 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 	// 第 2 次批量拉取：未完成，ETA=100
 	items, _ = d.ListTorrents(ctx)
 	info = findInList(items, hash)
-	if info.Status != model.DownloadStatusDownloading {
+	if info.Status != DownloadStatusDownloading {
 		t.Errorf("query 2: Status=%d, want downloading", info.Status)
 	}
 	if info.ETA != 100 {
@@ -129,7 +129,7 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 	// 第 3 次批量拉取：已完成，ETA=0
 	items, _ = d.ListTorrents(ctx)
 	info = findInList(items, hash)
-	if info.Status != model.DownloadStatusCompleted {
+	if info.Status != DownloadStatusCompleted {
 		t.Errorf("query 3: Status=%d, want completed", info.Status)
 	}
 	if info.ETA != 0 {
@@ -168,7 +168,7 @@ func TestMockDownloader_RenameAndMove(t *testing.T) {
 	d := newTestMock(t)
 	ctx := context.Background()
 
-	torrentInfo := &model.TorrentInfo{
+	torrentInfo := &TorrentInfo{
 		Name:       "Rename Test",
 		InfoHashV1: "rename111122223333444455556666777788889999",
 	}
@@ -204,7 +204,7 @@ func TestMockDownloader_V2OnlyHashTruncated(t *testing.T) {
 	ctx := context.Background()
 
 	v2Full := "V2HASH99998888777766665555444433332222111100001111"
-	torrentInfo := &model.TorrentInfo{
+	torrentInfo := &TorrentInfo{
 		Name:       "V2 Only Test",
 		InfoHashV2: v2Full,
 	}
@@ -233,7 +233,7 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Init
-	err := d.Init(&model.DownloaderConfig{
+	err := d.Init(&conf.DownloaderConfig{
 		Type:     "mock",
 		SavePath: "/downloads/Bangumi",
 		Host:     "127.0.0.1:8080",
@@ -243,7 +243,7 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 	}
 
 	// 2. Add 种子
-	torrentInfo := &model.TorrentInfo{
+	torrentInfo := &TorrentInfo{
 		Name:       "Lifecycle Test Anime - 01",
 		InfoHashV1: "lifecycle1111222233334444555566667777aaaa",
 	}
@@ -256,7 +256,7 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 	}
 
 	// 3. 批量轮询 ListTorrents 直到完成
-	var info *model.TorrentDownloadInfo
+	var info *TorrentDownloadInfo
 	for i := 0; i < 5; i++ {
 		items, err := d.ListTorrents(ctx)
 		if err != nil {
@@ -266,11 +266,11 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 		if info == nil {
 			t.Fatalf("added torrent %s missing from ListTorrents", hash)
 		}
-		if info.Status == model.DownloadStatusCompleted {
+		if info.Status == DownloadStatusCompleted {
 			break
 		}
 	}
-	if info == nil || info.Status != model.DownloadStatusCompleted {
+	if info == nil || info.Status != DownloadStatusCompleted {
 		t.Errorf("torrent should be completed after polling, got %+v", info)
 	}
 
@@ -316,7 +316,7 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 
 func TestDownloadClient_ListTorrents(t *testing.T) {
 	dl := NewDownloadClient()
-	if err := dl.Init(&model.DownloaderConfig{
+	if err := dl.Init(&conf.DownloaderConfig{
 		Type:     "mock",
 		SavePath: "/downloads/Bangumi",
 	}); err != nil {

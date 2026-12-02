@@ -3,13 +3,11 @@ package taskrunner
 import (
 	"context"
 	"time"
-
-	"goto-bangumi/internal/model"
 )
 
 // batchMember 表示一个进入批量阶段等待结算的任务。
 type batchMember struct {
-	task   *model.Task
+	task   *Task
 	ctx    context.Context
 	result chan PhaseResult // buffer 1，仅在阶段完成或失败时发送结果
 }
@@ -20,24 +18,24 @@ type batchMember struct {
 //   - 新任务进入时按 debounce 防抖凑批（若距下次轮询超过防抖窗口则拉近到 debounce）
 //   - 每轮集中调用一次 handler，完成/失败的任务移出并返回结果，其余任务按最小 PollAfter 安排下轮
 type phaseBatcher struct {
-	phase   model.TaskPhase
+	phase   Phase
 	handler BatchPhaseFunc
 	joinCh  chan *batchMember
-	leaveCh chan *model.Task
+	leaveCh chan *Task
 }
 
-func newPhaseBatcher(phase model.TaskPhase, handler BatchPhaseFunc) *phaseBatcher {
+func newPhaseBatcher(phase Phase, handler BatchPhaseFunc) *phaseBatcher {
 	return &phaseBatcher{
 		phase:   phase,
 		handler: handler,
 		joinCh:  make(chan *batchMember),
-		leaveCh: make(chan *model.Task, 16),
+		leaveCh: make(chan *Task, 16),
 	}
 }
 
 // wait 将任务加入本批量阶段，阻塞等待该阶段结算完成（成功推进或失败），或直到任务 ctx 被取消。
 // 进入 batcher 后任务协程不再读写 task 字段，直到收到结果（所有权交回）或因取消直接退出。
-func (b *phaseBatcher) wait(ctx context.Context, task *model.Task) (PhaseResult, bool) {
+func (b *phaseBatcher) wait(ctx context.Context, task *Task) (PhaseResult, bool) {
 	m := &batchMember{
 		task:   task,
 		ctx:    ctx,
@@ -64,7 +62,7 @@ func (b *phaseBatcher) wait(ctx context.Context, task *model.Task) (PhaseResult,
 
 // run 启动该批量阶段的独立事件循环，直到 ctx 取消退出。
 func (b *phaseBatcher) run(ctx context.Context, debounce time.Duration) {
-	members := make(map[*model.Task]*batchMember)
+	members := make(map[*Task]*batchMember)
 	var (
 		timer    *time.Timer
 		timerCh  <-chan time.Time
@@ -125,8 +123,8 @@ func (b *phaseBatcher) run(ctx context.Context, debounce time.Duration) {
 }
 
 // execute 收集当前仍活跃的全部成员，调用一次批量 handler 并结算结果，返回下轮最小轮询间隔。
-func (b *phaseBatcher) execute(ctx context.Context, members map[*model.Task]*batchMember) time.Duration {
-	tasks := make([]*model.Task, 0, len(members))
+func (b *phaseBatcher) execute(ctx context.Context, members map[*Task]*batchMember) time.Duration {
+	tasks := make([]*Task, 0, len(members))
 	for task, m := range members {
 		if m.ctx.Err() != nil {
 			delete(members, task)

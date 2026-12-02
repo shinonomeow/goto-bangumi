@@ -8,26 +8,23 @@ import (
 	"strconv"
 	"time"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/taskrunner"
 )
 
+// addRetry 添加下载阶段的重试策略
+var addRetry = retryPolicy{Max: 5, Delay: 10 * time.Second}
+
 // NewAddHandler 创建添加下载处理器，将种子添加到下载器并立即记录 DownloadUID。
 func NewAddHandler(db *database.DB, dl *download.DownloadClient) taskrunner.PhaseFunc {
-	return func(ctx context.Context, task *model.Task) taskrunner.PhaseResult {
+	return func(ctx context.Context, task *taskrunner.Task) taskrunner.PhaseResult {
 		savePath := genSavePath(task.Bangumi)
 		hash, err := dl.Add(ctx, task.Torrent.Link, savePath)
 		if err != nil {
-			// TODO: 不应一直重试, 一是要有次数的限制, 二是要看是什么错误
-			if apperrors.IsNetworkError(err) {
-				slog.Warn("[add handler] 添加下载失败，稍后重试",
-					"torrent", task.Torrent.Name, "error", err)
-				return taskrunner.PhaseResult{PollAfter: 5 * time.Second}
-			}
-			return taskrunner.PhaseResult{Err: err}
+			// 仅对暂时性错误有限次重试；配置错误、种子不存在等直接终止
+			return addRetry.handle(task, "add torrent", err)
 		}
 
 		task.Torrent.DownloadUID = hash

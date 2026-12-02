@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"sync"
 	"time"
-
-	"goto-bangumi/internal/model"
 )
 
 /*
@@ -35,14 +33,14 @@ Task 并发模型（一任务一协程 + 信号量租约 + 独立 Batcher）
 */
 
 type taskEntry struct {
-	task   *model.Task
+	task   *Task
 	cancel context.CancelFunc
 }
 
 // TaskRunner 任务执行器
 type TaskRunner struct {
-	handlers      map[model.TaskPhase]PhaseFunc
-	batchers      map[model.TaskPhase]*phaseBatcher
+	handlers      map[Phase]PhaseFunc
+	batchers      map[Phase]*phaseBatcher
 	batchDebounce time.Duration
 	slotTimeout   time.Duration
 
@@ -71,8 +69,8 @@ func New(maxConcurrency, maxDownload int) *TaskRunner {
 		maxDownload = 1
 	}
 	return &TaskRunner{
-		handlers:      make(map[model.TaskPhase]PhaseFunc),
-		batchers:      make(map[model.TaskPhase]*phaseBatcher),
+		handlers:      make(map[Phase]PhaseFunc),
+		batchers:      make(map[Phase]*phaseBatcher),
 		batchDebounce: 2 * time.Second,
 		slotTimeout:   10 * time.Minute,
 		workSem:       make(chan struct{}, maxConcurrency),
@@ -82,12 +80,12 @@ func New(maxConcurrency, maxDownload int) *TaskRunner {
 }
 
 // Register 注册单任务阶段处理器（应在 Start 启动前调用）
-func (r *TaskRunner) Register(phase model.TaskPhase, handler PhaseFunc) {
+func (r *TaskRunner) Register(phase Phase, handler PhaseFunc) {
 	r.handlers[phase] = handler
 }
 
 // RegisterBatch 注册批量阶段处理器（同一阶段所有任务由单协程集中拉取并结算，应在 Start 启动前调用）
-func (r *TaskRunner) RegisterBatch(phase model.TaskPhase, handler BatchPhaseFunc) {
+func (r *TaskRunner) RegisterBatch(phase Phase, handler BatchPhaseFunc) {
 	r.batchers[phase] = newPhaseBatcher(phase, handler)
 }
 
@@ -129,7 +127,7 @@ func (r *TaskRunner) Wait() {
 }
 
 // Submit 提交任务。按 task.Torrent.Link 去重；若执行器未启动、已关闭、父 ctx 已取消或同 link 任务已在途，返回 false。
-func (r *TaskRunner) Submit(task *model.Task) bool {
+func (r *TaskRunner) Submit(task *Task) bool {
 	link := task.Torrent.Link
 
 	r.mu.Lock()
@@ -145,7 +143,6 @@ func (r *TaskRunner) Submit(task *model.Task) bool {
 	}
 
 	taskCtx, cancel := context.WithCancel(r.runCtx)
-	task.Ctx = taskCtx
 	entry := &taskEntry{
 		task:   task,
 		cancel: cancel,
@@ -252,7 +249,7 @@ func (r *TaskRunner) runTask(ctx context.Context, link string, entry *taskEntry)
 }
 
 // execSingle 在 workSem 并发限制下执行一次单任务阶段处理器。
-func (r *TaskRunner) execSingle(ctx context.Context, task *model.Task, handler PhaseFunc) PhaseResult {
+func (r *TaskRunner) execSingle(ctx context.Context, task *Task, handler PhaseFunc) PhaseResult {
 	select {
 	case r.workSem <- struct{}{}:
 	case <-ctx.Done():
@@ -264,7 +261,7 @@ func (r *TaskRunner) execSingle(ctx context.Context, task *model.Task, handler P
 }
 
 // settle 结算一次阶段执行结果，返回 true 表示任务继续推进，false 表示任务已终止。
-func (r *TaskRunner) settle(ctx context.Context, task *model.Task, res PhaseResult) bool {
+func (r *TaskRunner) settle(ctx context.Context, task *Task, res PhaseResult) bool {
 	if ctx.Err() != nil || errors.Is(res.Err, context.Canceled) {
 		slog.Debug("[taskrunner] 任务已取消",
 			"torrent", task.Torrent.Name,
@@ -276,7 +273,7 @@ func (r *TaskRunner) settle(ctx context.Context, task *model.Task, res PhaseResu
 			"torrent", task.Torrent.Name,
 			"phase", task.CurrentPhase,
 			"error", res.Err)
-		task.CurrentPhase = model.PhaseFailed
+		task.CurrentPhase = PhaseFailed
 		task.ErrorMsg = res.Err.Error()
 		return false
 	}
@@ -284,17 +281,18 @@ func (r *TaskRunner) settle(ctx context.Context, task *model.Task, res PhaseResu
 }
 
 // advancePhase 推进任务到下一阶段，返回 true 表示尚未到达终态。
-func advancePhase(task *model.Task) bool {
+func advancePhase(task *Task) bool {
 	oldPhase := task.CurrentPhase
 	nextPhase := oldPhase + 1
 	// PhaseCompleted / PhaseFailed 统一推进到 PhaseEnd
-	if oldPhase >= model.PhaseCompleted {
-		nextPhase = model.PhaseEnd
+	if oldPhase >= PhaseCompleted {
+		nextPhase = PhaseEnd
 	}
 	task.CurrentPhase = nextPhase
 	task.RetryCount = 0
+	task.MissingCount = 0
 
-	if nextPhase == model.PhaseEnd {
+	if nextPhase == PhaseEnd {
 		slog.Debug("[taskrunner] 任务完成", "torrent", task.Torrent.Name)
 		return false
 	}
@@ -320,6 +318,6 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 }
 
 // needsDownloadSlot 判断阶段是否需要持有下载槽位
-func needsDownloadSlot(phase model.TaskPhase) bool {
-	return phase <= model.PhaseDownloading
+func needsDownloadSlot(phase Phase) bool {
+	return phase <= PhaseDownloading
 }

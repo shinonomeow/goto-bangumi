@@ -4,8 +4,10 @@ import (
 	"context"
 	"testing"
 
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/taskrunner"
 )
 
 func TestAddHandler_SetsDownloadUIDAndPersistsSending(t *testing.T) {
@@ -16,12 +18,12 @@ func TestAddHandler_SetsDownloadUIDAndPersistsSending(t *testing.T) {
 	db := newTestDB(t, tr)
 
 	dl := download.NewDownloadClient()
-	if err := dl.Init(&model.DownloaderConfig{Type: "mock", SavePath: "/downloads/Bangumi"}); err != nil {
+	if err := dl.Init(&conf.DownloaderConfig{Type: "mock", SavePath: "/downloads/Bangumi"}); err != nil {
 		t.Fatalf("dl.Init error: %v", err)
 	}
 
 	handler := NewAddHandler(db, dl)
-	task := model.NewAddTask(tr, &model.Bangumi{OfficialTitle: "Test Anime", Season: 1})
+	task := taskrunner.NewAddTask(tr, &model.Bangumi{OfficialTitle: "Test Anime", Season: 1})
 
 	res := handler(context.Background(), task)
 	if res.Err != nil || res.PollAfter != 0 {

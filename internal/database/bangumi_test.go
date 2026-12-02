@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 )
 
@@ -191,7 +192,7 @@ func TestTransactionAndErrNotFound(t *testing.T) {
 	ctx := context.Background()
 
 	// 未查到记录时应匹配 ErrNotFound
-	if _, err := db.RSS.GetByID(ctx, 999); !errors.Is(err, ErrNotFound) {
+	if _, err := db.RSS.GetByID(ctx, 999); !errors.Is(err, apperrors.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 
@@ -206,7 +207,7 @@ func TestTransactionAndErrNotFound(t *testing.T) {
 	if !errors.Is(err, rollbackErr) {
 		t.Fatalf("expected rollbackErr, got %v", err)
 	}
-	if _, err := db.RSS.GetByURL(ctx, "https://example.com/tx-rss"); !errors.Is(err, ErrNotFound) {
+	if _, err := db.RSS.GetByURL(ctx, "https://example.com/tx-rss"); !errors.Is(err, apperrors.ErrNotFound) {
 		t.Fatalf("expected rolled-back RSS not found, got %v", err)
 	}
 

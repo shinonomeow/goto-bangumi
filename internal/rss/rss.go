@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"fmt"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/utils"
 )
@@ -40,7 +39,7 @@ type Enclosure struct {
 func Parse(data []byte) (*Feed, error) {
 	var feed Feed
 	if err := xml.Unmarshal(data, &feed); err != nil {
-		return nil, &apperrors.ParseError{Err: fmt.Errorf("failed to parse RSS XML: %w", err)}
+		return nil, fmt.Errorf("failed to parse RSS XML: %w", err)
 	}
 	return &feed, nil
 }

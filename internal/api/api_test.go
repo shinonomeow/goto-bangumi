@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
@@ -138,12 +139,12 @@ type apiTestEnv struct {
 	db          *database.DB
 	prog        *fakeProgram
 	cfgMu       sync.Mutex
-	cfg         *model.Config
+	cfg         *conf.Config
 	logMu       sync.Mutex
 	logContent  string
 	shutdownHit atomic.Bool
 	rssGetter   *staticRSSGetter
-	lastNotify  *model.NotificationConfig
+	lastNotify  *conf.NotificationConfig
 	notifyErr   error
 }
 
@@ -161,14 +162,14 @@ func newAPITestEnv(t *testing.T, extraOpts ...Option) *apiTestEnv {
 		t:    t,
 		db:   db,
 		prog: &fakeProgram{running: true},
-		cfg: &model.Config{
-			Program: model.ProgramConfig{
+		cfg: &conf.Config{
+			Program: conf.ProgramConfig{
 				RssTime:     600,
 				WebuiPort:   7892,
 				PassWord:    "adminadmin",
 				DebugEnable: false,
 			},
-			Downloader: model.DownloaderConfig{
+			Downloader: conf.DownloaderConfig{
 				Type:      "clouddrive2",
 				Host:      "127.0.0.1:19798",
 				Token:     "secret-token",
@@ -176,7 +177,7 @@ func newAPITestEnv(t *testing.T, extraOpts ...Option) *apiTestEnv {
 				MediaPath: "/media/Bangumi",
 				Ssl:       false,
 			},
-			Parser: model.RssParserConfig{
+			Parser: conf.RssParserConfig{
 				Enable:         true,
 				Filter:         []string{"720p"},
 				Include:        []string{"1080p"},
@@ -184,20 +185,20 @@ func newAPITestEnv(t *testing.T, extraOpts ...Option) *apiTestEnv {
 				MikanCustomURL: "mikanani.me",
 				TmdbAPIKey:     "tmdb-key-123",
 			},
-			Rename: model.BangumiRenameConfig{
+			Rename: conf.BangumiRenameConfig{
 				Enable:       true,
 				EpsComplete:  true,
 				RenameMethod: "advanced",
 				Year:         true,
 				Group:        true,
 			},
-			Notification: model.NotificationConfig{
+			Notification: conf.NotificationConfig{
 				Enable: false,
 				Type:   "telegram",
 				Token:  "bot-token",
 				ChatID: "123456",
 			},
-			Proxy: model.ProxyConfig{
+			Proxy: conf.ProxyConfig{
 				Enable: false,
 				Type:   "http",
 				Host:   "127.0.0.1",
@@ -212,7 +213,7 @@ func newAPITestEnv(t *testing.T, extraOpts ...Option) *apiTestEnv {
 		WithDB(db),
 		WithProgram(env.prog),
 		WithConfigStore(
-			func() *model.Config {
+			func() *conf.Config {
 				env.cfgMu.Lock()
 				defer env.cfgMu.Unlock()
 				cp := *env.cfg
@@ -220,7 +221,7 @@ func newAPITestEnv(t *testing.T, extraOpts ...Option) *apiTestEnv {
 				cp.Parser.Include = slices.Clone(env.cfg.Parser.Include)
 				return &cp
 			},
-			func(fn func(*model.Config)) error {
+			func(fn func(*conf.Config)) error {
 				env.cfgMu.Lock()
 				defer env.cfgMu.Unlock()
 				fn(env.cfg)
@@ -240,7 +241,7 @@ func newAPITestEnv(t *testing.T, extraOpts ...Option) *apiTestEnv {
 				return nil
 			},
 		),
-		WithTestNotifier(func(_ context.Context, cfg *model.NotificationConfig) error {
+		WithTestNotifier(func(_ context.Context, cfg *conf.NotificationConfig) error {
 			env.lastNotify = cfg
 			return env.notifyErr
 		}),

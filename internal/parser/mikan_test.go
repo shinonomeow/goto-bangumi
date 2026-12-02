@@ -3,6 +3,7 @@ package parser
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"testing"
 
 	"goto-bangumi/internal/apperrors"
@@ -136,10 +137,10 @@ func TestMikanParseEdgeCase(t *testing.T) {
 			t.Errorf("Parse(%q) expected error, got nil", homepage)
 		}
 
-		// 验证是否返回了 ParseError
+		// 验证解析失败不可重试（调用方应降级到 TMDB，而不是当作网络错误跳过）
 		if err != nil {
-			if !apperrors.IsParseError(err) {
-				t.Errorf("Parse(%q) expected ParseError, got %T: %v", homepage, err, err)
+			if apperrors.IsRetryable(err) {
+				t.Errorf("Parse(%q) expected non-retryable error, got %v", homepage, err)
 			}
 		}
 
@@ -162,6 +163,18 @@ func TestMikanParseEdgeCase(t *testing.T) {
 		// 验证是否返回了默认图片链接
 		if posterLink == "" {
 			t.Errorf("PosterParse(%q) expected default image link, got empty string", homepage)
+		}
+	})
+
+	t.Run("页面404返回ErrNotFound", func(t *testing.T) {
+		// TestMain 中未登记的 URL 统一返回 404，模拟 Mikan 未收录
+		homepage := "https://mikanani.me/Home/Episode/0000000000000000000000000000000000000000"
+		_, err := parser.Parse(context.Background(), homepage)
+		if !errors.Is(err, apperrors.ErrNotFound) {
+			t.Fatalf("Parse(%q) err = %v, want ErrNotFound", homepage, err)
+		}
+		if apperrors.IsRetryable(err) {
+			t.Errorf("Parse(%q) 404 should not be retryable", homepage)
 		}
 	})
 }

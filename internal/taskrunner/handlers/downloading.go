@@ -16,34 +16,29 @@ import (
 
 const (
 	downloadTimeout      = 4 * time.Hour
-	networkRetryInterval = 30 * time.Second
 	missingRetryInterval = 5 * time.Second
 	defaultPollInterval  = 15 * time.Second
 	qbInfiniteETA        = 8640000
 	maxMissingMisses     = 6
 )
 
+// listRetry 批量获取下载器列表的重试策略（约 10 分钟内连续失败才终止，4h 下载超时另行兜底）
+var listRetry = retryPolicy{Max: 20, Delay: 30 * time.Second}
+
 // NewDownloadingHandler 创建批量下载监控处理器。
 // 每轮只调用一次 dl.ListTorrents 获取全量状态列表，按 DownloadUID 统一匹配：
 //   - 若下载器返回的主 Hash 与本地记录不同（例如 qBittorrent 对 Hybrid 种子取截断 v2），顺手同步更新 DownloadUID
 //   - 跟踪完成（含秒传单轮直推）/ 失败 / 超时 / 列表缺失状态，各任务返回建议 PollAfter 由 Runner 取最小值调度下轮
 func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrunner.BatchPhaseFunc {
-	return func(ctx context.Context, tasks []*model.Task) map[*model.Task]taskrunner.PhaseResult {
-		results := make(map[*model.Task]taskrunner.PhaseResult, len(tasks))
+	return func(ctx context.Context, tasks []*taskrunner.Task) map[*taskrunner.Task]taskrunner.PhaseResult {
+		results := make(map[*taskrunner.Task]taskrunner.PhaseResult, len(tasks))
 
 		// 每轮统一拉取一次下载器列表
 		torrents, err := dl.ListTorrents(ctx)
 		if err != nil {
-			if apperrors.IsNetworkError(err) {
-				slog.Warn("[downloading handler] 批量获取种子列表失败，稍后重试", "error", err)
-				for _, task := range tasks {
-					results[task] = taskrunner.PhaseResult{PollAfter: networkRetryInterval}
-				}
-				return results
-			}
-			wrapped := fmt.Errorf("list torrents: %w", err)
+			// 暂时性错误按各任务各自的连续失败次数有限次重试，超过次数或不可重试时终止
 			for _, task := range tasks {
-				results[task] = taskrunner.PhaseResult{Err: wrapped}
+				results[task] = listRetry.handle(task, "list torrents", err)
 			}
 			return results
 		}
@@ -54,9 +49,6 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			if ctx.Err() != nil {
 				return results
 			}
-			if task.Ctx != nil && task.Ctx.Err() != nil {
-				continue
-			}
 
 			if !task.StartTime.IsZero() && time.Since(task.StartTime) > downloadTimeout {
 				_ = db.Torrent.AddError(ctx, task.Torrent.Link)
@@ -66,25 +58,28 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 				continue
 			}
 
+			// 列表拉取成功，清零连续可重试错误计数
+			task.RetryCount = 0
+
 			info := byHash[strings.ToLower(task.Torrent.DownloadUID)]
 			if info == nil {
-				task.RetryCount++
-				if task.RetryCount >= maxMissingMisses {
+				task.MissingCount++
+				if task.MissingCount >= maxMissingMisses {
 					_ = db.Torrent.AddError(ctx, task.Torrent.Link)
 					results[task] = taskrunner.PhaseResult{
-						Err: fmt.Errorf("torrent missing from downloader after %d checks (duid=%s)", task.RetryCount, task.Torrent.DownloadUID),
+						Err: apperrors.Mark(fmt.Errorf("torrent missing from downloader after %d checks (duid=%s)", task.MissingCount, task.Torrent.DownloadUID), apperrors.ErrNotFound),
 					}
 					continue
 				}
 				slog.Debug("[downloading handler] 种子暂未出现在下载器列表中，稍后重试",
 					"torrent", task.Torrent.Name,
 					"duid", task.Torrent.DownloadUID,
-					"attempt", task.RetryCount)
+					"attempt", task.MissingCount)
 				results[task] = taskrunner.PhaseResult{PollAfter: missingRetryInterval}
 				continue
 			}
 
-			task.RetryCount = 0
+			task.MissingCount = 0
 
 			// 若下载器认定的主 Hash 与 Add 时记录的不同（如 qBittorrent Hybrid 种子取截断 v2），同步修正
 			if !strings.EqualFold(info.Hash, task.Torrent.DownloadUID) {
@@ -99,7 +94,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			}
 
 			switch info.Status {
-			case model.DownloadStatusCompleted:
+			case download.DownloadStatusCompleted:
 				task.Torrent.Downloaded = model.DownloadDone
 				if err := db.Torrent.AddDownload(ctx, task.Torrent.Link); err != nil {
 					results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("update torrent downloaded: %w", err)}
@@ -110,7 +105,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 					"duid", task.Torrent.DownloadUID)
 				results[task] = taskrunner.PhaseResult{} // 成功，推进到 PhaseRenaming
 
-			case model.DownloadStatusError:
+			case download.DownloadStatusError:
 				_ = db.Torrent.AddError(ctx, task.Torrent.Link)
 				results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("download failed in downloader (duid=%s)", task.Torrent.DownloadUID)}
 
@@ -130,8 +125,8 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 
 // buildTorrentIndex 将下载器返回的列表按 Hash / InfoHashV1 / InfoHashV2（前 40 位）建小写索引，
 // 命中后始终通过 info.Hash 获取下载器认定的真实主键。
-func buildTorrentIndex(torrents []*model.TorrentDownloadInfo) map[string]*model.TorrentDownloadInfo {
-	index := make(map[string]*model.TorrentDownloadInfo, len(torrents)*2)
+func buildTorrentIndex(torrents []*download.TorrentDownloadInfo) map[string]*download.TorrentDownloadInfo {
+	index := make(map[string]*download.TorrentDownloadInfo, len(torrents)*2)
 	for _, item := range torrents {
 		if h := strings.ToLower(item.Hash); h != "" {
 			index[h] = item

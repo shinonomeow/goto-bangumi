@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"goto-bangumi/internal/database"
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/rss"
 )
@@ -81,7 +81,7 @@ func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
 	if existing, err := s.db.RSS.GetByURL(r.Context(), link); err == nil && existing != nil {
 		writeError(w, http.StatusNotAcceptable, "RSS link already exists", "RSS 链接已存在")
 		return
-	} else if err != nil && !errors.Is(err, database.ErrNotFound) {
+	} else if err != nil && !errors.Is(err, apperrors.ErrNotFound) {
 		slog.Error("[api] 查询重复 RSS 失败", "url", link, "error", err)
 		writeError(w, http.StatusInternalServerError, "Failed to check RSS", "检查 RSS 失败")
 		return
@@ -129,7 +129,7 @@ func (s *Server) handleUpdateRSS(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.db.RSS.GetByID(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "RSS not found", "RSS 不存在")
 			return
 		}
@@ -278,7 +278,7 @@ func (s *Server) handleRefreshRSS(w http.ResponseWriter, r *http.Request) {
 	}
 	item, err := s.db.RSS.GetByID(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "RSS not found", "RSS 不存在")
 			return
 		}
@@ -305,7 +305,7 @@ func (s *Server) handleGetRSSTorrents(w http.ResponseWriter, r *http.Request) {
 	}
 	item, err := s.db.RSS.GetByID(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "RSS not found", "RSS 不存在")
 			return
 		}

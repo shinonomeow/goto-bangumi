@@ -60,7 +60,7 @@ func WithPosterStore(store *poster.Store) Option {
 }
 
 // WithConfigStore 注入配置读取与更新回调（默认使用 internal/conf）。
-func WithConfigStore(get func() *model.Config, update func(func(*model.Config)) error) Option {
+func WithConfigStore(get func() *conf.Config, update func(func(*conf.Config)) error) Option {
 	return func(s *Server) {
 		if get != nil {
 			s.getConfig = get
@@ -84,7 +84,7 @@ func WithLogStore(read func() (string, error), clear func() error) Option {
 }
 
 // WithTestNotifier 注入测试通知回调（默认使用 internal/notification.SendTest）。
-func WithTestNotifier(fn func(ctx context.Context, cfg *model.NotificationConfig) error) Option {
+func WithTestNotifier(fn func(ctx context.Context, cfg *conf.NotificationConfig) error) Option {
 	return func(s *Server) {
 		if fn != nil {
 			s.testNotify = fn
@@ -129,11 +129,11 @@ type Server struct {
 	db           *database.DB
 	program      ProgramController
 	posterStore  *poster.Store
-	getConfig    func() *model.Config
-	updateConfig func(func(*model.Config)) error
+	getConfig    func() *conf.Config
+	updateConfig func(func(*conf.Config)) error
 	readLog      func() (string, error)
 	clearLog     func() error
-	testNotify     func(ctx context.Context, cfg *model.NotificationConfig) error
+	testNotify     func(ctx context.Context, cfg *conf.NotificationConfig) error
 	analyseTorrent func(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error)
 	rssGetter      rss.Getter
 	shutdown       func()

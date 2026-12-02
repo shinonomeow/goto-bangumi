@@ -53,12 +53,6 @@ func (t TmdbItem) String() string {
  VoteAverage: %.2f`, t.ID, t.Title, t.Year, t.OriginalTitle, t.AirDate, t.EpisodeCount, t.Season, t.PosterLink, t.VoteAverage)
 }
 
-func NewTmdbItem() *TmdbItem {
-	return &TmdbItem{
-		Season: 1,
-	}
-}
-
 // EpisodeMetadata 用来存储番剧解析器的原始信息
 // 是否要认为一个 EpisodeMetadata 可以对应多个 Bangumi?
 type EpisodeMetadata struct {

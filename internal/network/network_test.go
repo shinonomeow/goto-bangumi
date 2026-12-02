@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"goto-bangumi/internal/apperrors"
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
 
 func mockResponse(status int, body string) *http.Response {
@@ -29,7 +29,7 @@ func mockResponse(status int, body string) *http.Response {
 func TestParseProxyURL(t *testing.T) {
 	tests := []struct {
 		name    string
-		cfg     *model.ProxyConfig
+		cfg     *conf.ProxyConfig
 		want    string
 		wantNil bool
 		wantErr bool
@@ -41,7 +41,7 @@ func TestParseProxyURL(t *testing.T) {
 		},
 		{
 			name: "未启用返回nil",
-			cfg: &model.ProxyConfig{
+			cfg: &conf.ProxyConfig{
 				Enable: false,
 				Type:   "http",
 				Host:   "127.0.0.1",
@@ -51,7 +51,7 @@ func TestParseProxyURL(t *testing.T) {
 		},
 		{
 			name: "标准HTTP代理",
-			cfg: &model.ProxyConfig{
+			cfg: &conf.ProxyConfig{
 				Enable: true,
 				Type:   "http",
 				Host:   "127.0.0.1",
@@ -61,7 +61,7 @@ func TestParseProxyURL(t *testing.T) {
 		},
 		{
 			name: "带前缀Host与含特殊字符密码的SOCKS5代理",
-			cfg: &model.ProxyConfig{
+			cfg: &conf.ProxyConfig{
 				Enable:   true,
 				Type:     "SOCKS5",
 				Host:     "socks5://127.0.0.1/",
@@ -73,7 +73,7 @@ func TestParseProxyURL(t *testing.T) {
 		},
 		{
 			name: "IPv6主机",
-			cfg: &model.ProxyConfig{
+			cfg: &conf.ProxyConfig{
 				Enable: true,
 				Type:   "http",
 				Host:   "::1",
@@ -83,7 +83,7 @@ func TestParseProxyURL(t *testing.T) {
 		},
 		{
 			name: "不支持的协议",
-			cfg: &model.ProxyConfig{
+			cfg: &conf.ProxyConfig{
 				Enable: true,
 				Type:   "ftp",
 				Host:   "127.0.0.1",
@@ -93,7 +93,7 @@ func TestParseProxyURL(t *testing.T) {
 		},
 		{
 			name: "非法端口",
-			cfg: &model.ProxyConfig{
+			cfg: &conf.ProxyConfig{
 				Enable: true,
 				Type:   "http",
 				Host:   "127.0.0.1",
@@ -244,7 +244,7 @@ func TestRetryTransport(t *testing.T) {
 }
 
 func TestRetry_DoesNotRetry4xxOrCanceled(t *testing.T) {
-	t.Run("401不重试并保留状态码", func(t *testing.T) {
+	t.Run("401不重试并标记为ErrConfig", func(t *testing.T) {
 		var attempts atomic.Int32
 		rt := RoundTripFunc(func(req *http.Request) (*http.Response, error) {
 			attempts.Add(1)
@@ -262,15 +262,15 @@ func TestRetry_DoesNotRetry4xxOrCanceled(t *testing.T) {
 		}
 
 		_, err = client.Get(context.Background(), "https://api.themoviedb.org/3/tv/1")
-		if !apperrors.IsNetworkError(err) || apperrors.GetStatusCode(err) != http.StatusUnauthorized {
-			t.Fatalf("err = %v, want NetworkError with status 401", err)
+		if !errors.Is(err, apperrors.ErrConfig) || apperrors.IsRetryable(err) {
+			t.Fatalf("err = %v, want ErrConfig and not retryable", err)
 		}
 		if attempts.Load() != 1 {
 			t.Errorf("attempts = %d, want 1", attempts.Load())
 		}
 	})
 
-	t.Run("ctx取消原样返回不包成NetworkError", func(t *testing.T) {
+	t.Run("ctx取消原样返回不打标签", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
@@ -286,10 +286,92 @@ func TestRetry_DoesNotRetry4xxOrCanceled(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
 		}
-		if apperrors.IsNetworkError(err) {
-			t.Errorf("canceled error should not be wrapped as NetworkError")
+		if apperrors.IsRetryable(err) {
+			t.Errorf("canceled error should not be retryable")
 		}
 	})
+}
+
+func TestClient_ErrorKind(t *testing.T) {
+	tests := []struct {
+		name      string
+		rt        RoundTripFunc
+		kind      error // 期望的 Kind，nil 表示不打任何标签
+		retryable bool
+	}{
+		{
+			name: "传输失败为Transient",
+			rt: func(req *http.Request) (*http.Response, error) {
+				return nil, errors.New("connection refused")
+			},
+			kind:      apperrors.ErrTransient,
+			retryable: true,
+		},
+		{
+			name: "5xx为Transient",
+			rt: func(req *http.Request) (*http.Response, error) {
+				return mockResponse(http.StatusBadGateway, "bad gateway"), nil
+			},
+			kind:      apperrors.ErrTransient,
+			retryable: true,
+		},
+		{
+			name: "429为Transient",
+			rt: func(req *http.Request) (*http.Response, error) {
+				return mockResponse(http.StatusTooManyRequests, "slow down"), nil
+			},
+			kind:      apperrors.ErrTransient,
+			retryable: true,
+		},
+		{
+			name: "403为Config",
+			rt: func(req *http.Request) (*http.Response, error) {
+				return mockResponse(http.StatusForbidden, "forbidden"), nil
+			},
+			kind: apperrors.ErrConfig,
+		},
+		{
+			name: "404为NotFound",
+			rt: func(req *http.Request) (*http.Response, error) {
+				return mockResponse(http.StatusNotFound, "not found"), nil
+			},
+			kind: apperrors.ErrNotFound,
+		},
+		{
+			name: "409不打标签",
+			rt: func(req *http.Request) (*http.Response, error) {
+				return mockResponse(http.StatusConflict, "conflict"), nil
+			},
+		},
+	}
+	kinds := []error{apperrors.ErrTransient, apperrors.ErrConfig, apperrors.ErrNotFound, apperrors.ErrInvalid, apperrors.ErrUnavailable}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client, err := New(
+				WithTransport(tt.rt),
+				WithPerHostLimit(0, 0, 0),
+				WithRetry(0, time.Millisecond, time.Millisecond),
+				WithNoCache(),
+			)
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+
+			_, err = client.PostForm(context.Background(), "http://127.0.0.1:8080/api", nil)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			for _, k := range kinds {
+				if want := k == tt.kind; errors.Is(err, k) != want {
+					t.Errorf("errors.Is(err, %v) = %v, want %v (err=%v)", k, !want, want, err)
+				}
+			}
+			if got := apperrors.IsRetryable(err); got != tt.retryable {
+				t.Errorf("IsRetryable = %v, want %v", got, tt.retryable)
+			}
+		})
+	}
 }
 
 func TestSingleflight_CancelIsolation(t *testing.T) {

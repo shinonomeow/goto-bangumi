@@ -6,39 +6,25 @@ import (
 	"log/slog"
 	"time"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/database"
-	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/rename"
 	"goto-bangumi/internal/taskrunner"
 )
 
-const (
-	renameRetryInterval = 15 * time.Second
-	maxRenameRetries    = 3
-)
+// renameRetry 重命名阶段的重试策略
+var renameRetry = retryPolicy{Max: 3, Delay: 15 * time.Second}
 
 // NewRenameHandler 创建重命名处理器。
-// 仅对网络错误有限次重试；解析失败、文件缺失、权限/冲突等非网络错误直接返回 Err 终止任务，
+// 仅对暂时性错误（apperrors.IsRetryable）有限次重试；解析失败、文件缺失、权限/冲突等不可重试错误直接返回 Err 终止任务，
 // 绝不在重命名失败时标记数据库为已重命名。
 func NewRenameHandler(db *database.DB, renamer *rename.Renamer) taskrunner.PhaseFunc {
-	return func(ctx context.Context, task *model.Task) taskrunner.PhaseResult {
+	return func(ctx context.Context, task *taskrunner.Task) taskrunner.PhaseResult {
 		slog.Info("[rename handler] 开始重命名",
 			"torrent", task.Torrent.Name,
 			"bangumi", task.Bangumi.OfficialTitle)
 
 		if err := renamer.Rename(ctx, task.Torrent, task.Bangumi); err != nil {
-			if apperrors.IsNetworkError(err) {
-				task.RetryCount++
-				if task.RetryCount <= maxRenameRetries {
-					slog.Warn("[rename handler] 重命名遇到网络错误，稍后重试",
-						"torrent", task.Torrent.Name,
-						"attempt", task.RetryCount,
-						"error", err)
-					return taskrunner.PhaseResult{PollAfter: renameRetryInterval}
-				}
-			}
-			return taskrunner.PhaseResult{Err: err}
+			return renameRetry.handle(task, "rename", err)
 		}
 		if err := ctx.Err(); err != nil {
 			return taskrunner.PhaseResult{Err: err}

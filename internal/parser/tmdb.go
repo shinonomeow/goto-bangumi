@@ -71,11 +71,11 @@ func NewTMDBParse() *TMDBParser {
 }
 
 // TMDBSearch searches for TV shows on TMDB by keyword
-func (p *TMDBParser) TMDBSearch(ctx context.Context, keyword string) ([]model.ShowInfo, error) {
+func (p *TMDBParser) TMDBSearch(ctx context.Context, keyword string) ([]ShowInfo, error) {
 	url := SearchURL(keyword)
 	slog.Debug("[TMDB] Searching TV shows", "keyword", keyword, "url", url)
 
-	var searchResult model.SearchResult
+	var searchResult SearchResult
 	client := network.Default()
 	if err := client.GetJSON(ctx, url, &searchResult); err != nil {
 		return nil, err
@@ -86,11 +86,11 @@ func (p *TMDBParser) TMDBSearch(ctx context.Context, keyword string) ([]model.Sh
 }
 
 // TMDBInfo fetches detailed information for a specific TV show
-func (p *TMDBParser) TMDBInfo(ctx context.Context, id int, language string) (*model.TVShow, error) {
+func (p *TMDBParser) TMDBInfo(ctx context.Context, id int, language string) (*TVShow, error) {
 	url := InfoURL(id, language)
 	slog.Debug("[TMDB] Fetching TV show info", "id", id, "language", language)
 
-	var tvShow model.TVShow
+	var tvShow TVShow
 	client := network.Default()
 	if err := client.GetJSON(ctx, url, &tvShow); err != nil {
 		return nil, err
@@ -108,8 +108,8 @@ func IsAnimation(genreIDs []int) bool {
 
 // GetSeason 到最新的已播季度
 // Returns season number and poster path
-func GetSeason(seasons []model.SeasonTmdb) model.SeasonTmdb {
-	validSeasons := make([]model.SeasonTmdb, 0)
+func GetSeason(seasons []SeasonTmdb) SeasonTmdb {
+	validSeasons := make([]SeasonTmdb, 0)
 	currentTime := time.Now()
 	for _, s := range seasons {
 		if s.AirDate != "" && s.SeasonNumber > 0 {
@@ -145,10 +145,10 @@ func GetSeason(seasons []model.SeasonTmdb) model.SeasonTmdb {
 
 // FindAnimation finds the first animation from a list of search results
 // Results are sorted by first_air_date (newest first)
-func FindAnimation(contents []model.ShowInfo) *model.ShowInfo {
+func FindAnimation(contents []ShowInfo) *ShowInfo {
 	// Sort by first_air_date in descending order
 	// 按 first_air_date 降序排序
-	sortedContents := make([]model.ShowInfo, len(contents))
+	sortedContents := make([]ShowInfo, len(contents))
 	copy(sortedContents, contents)
 	sort.Slice(sortedContents, func(i, j int) bool {
 		return sortedContents[i].FirstAirDate > sortedContents[j].FirstAirDate
@@ -172,10 +172,8 @@ func (p *TMDBParser) TMDBParse(ctx context.Context, title string, language strin
 	// First search attempt
 	contents, err := p.TMDBSearch(ctx, title)
 	if err != nil {
-		if apperrors.GetStatusCode(err) == 401 {
-			return nil, fmt.Errorf("TMDB unauthorized (invalid API key): %w", err)
-		}
-		return nil, err
+		// 401（API key 无效）已由 network 标记为 ErrConfig，网络问题标记为 ErrTransient，直接透传
+		return nil, fmt.Errorf("TMDB search %q: %w", title, err)
 	}
 
 	// 尝试去掉空格再搜索一次
@@ -190,16 +188,14 @@ func (p *TMDBParser) TMDBParse(ctx context.Context, title string, language strin
 
 	// Still no results, return nil
 	if len(contents) == 0 {
-		slog.Warn("[TMDB] No results found for title", "title", title)
-		return nil, &apperrors.ParseError{Err: fmt.Errorf("no TMDB results found for title: %s", title)}
+		return nil, apperrors.Mark(fmt.Errorf("no TMDB results found for title: %s", title), apperrors.ErrNotFound)
 	}
 
 	// 只对搜索结果中的动画进行处理
 	// 不用考虑新的还没发布的问题, tmdb 没有的不应该会有种子
 	content := FindAnimation(contents)
 	if content == nil {
-		slog.Warn("[TMDB] No animation found in search results", "title", title)
-		return nil, &apperrors.ParseError{Err: fmt.Errorf("no animation found in TMDB results for title: %s", title)}
+		return nil, apperrors.Mark(fmt.Errorf("no animation found in TMDB results for title: %s", title), apperrors.ErrNotFound)
 	}
 
 	slog.Debug("[TMDB] Animation found", "name", content.Name, "id", content.ID)

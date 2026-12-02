@@ -16,7 +16,7 @@ import (
 	"time"
 
 	clouddrive "goto-bangumi/gen"
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
@@ -318,7 +318,7 @@ func (e *probeEnv) createSmallFile(parentDir, fileName, content string) string {
 	return fullPath
 }
 
-func loadTestTorrent(t *testing.T, relPath string) *model.TorrentInfo {
+func loadTestTorrent(t *testing.T, relPath string) *TorrentInfo {
 	t.Helper()
 	absPath, err := filepath.Abs(relPath)
 	if err != nil {
@@ -1176,7 +1176,7 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 	sandbox, _ := env.createSandbox("e2e")
 
 	dl := NewCloudDriveDownloader()
-	if err := dl.Init(&model.DownloaderConfig{
+	if err := dl.Init(&conf.DownloaderConfig{
 		Type:     "clouddrive2",
 		Host:     env.host,
 		Token:    env.token,
@@ -1215,7 +1215,7 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 	// 3. 轮询 ListTorrents 确认任务入列并等待下载完成
 	var (
 		trueHash string
-		info     *model.TorrentDownloadInfo
+		info     *TorrentDownloadInfo
 	)
 	deadline := time.Now().Add(45 * time.Second)
 	for attempt := 1; time.Now().Before(deadline); attempt++ {
@@ -1238,15 +1238,15 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 		}
 		t.Logf("[3. ListTorrents #%d] hash=%s status=%d eta=%d savePath=%s",
 			attempt, info.Hash, info.Status, info.ETA, info.SavePath)
-		if info.Status == model.DownloadStatusError {
+		if info.Status == DownloadStatusError {
 			t.Fatalf("离线任务失败: %+v", info)
 		}
-		if info.Status == model.DownloadStatusCompleted {
+		if info.Status == DownloadStatusCompleted {
 			break
 		}
 		time.Sleep(3 * time.Second)
 	}
-	if info == nil || info.Status != model.DownloadStatusCompleted {
+	if info == nil || info.Status != DownloadStatusCompleted {
 		t.Fatalf("轮询超时，任务未完成")
 	}
 

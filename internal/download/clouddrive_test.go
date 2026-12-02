@@ -2,6 +2,7 @@ package download
 
 import (
 	"context"
+	"errors"
 	"net"
 	"path"
 	"sync"
@@ -189,13 +190,13 @@ func TestCloudDriveDownloader_RPCTimeoutAndInterceptor(t *testing.T) {
 		t.Fatalf("unary authorization = %q, want %q", gotUnaryAuth, "Bearer secret-token")
 	}
 
-	// 2. 调用方 ctx 未取消，Unary RPC 触发 DefaultServiceConfig 单次超时应返回 NetworkError
+	// 2. 调用方 ctx 未取消，Unary RPC 触发 DefaultServiceConfig 单次超时应标记为可重试
 	_, err = dl.ListTorrents(context.Background())
 	if err == nil {
 		t.Fatal("expected unary timeout error")
 	}
-	if !apperrors.IsNetworkError(err) {
-		t.Fatalf("expected NetworkError on unary per-RPC timeout, got: %v", err)
+	if !apperrors.IsRetryable(err) {
+		t.Fatalf("expected retryable error on unary per-RPC timeout, got: %v", err)
 	}
 
 	// 3. Stream RPC 同样由 StreamInterceptor 注入 token 且受 DefaultServiceConfig 超时保护
@@ -203,8 +204,8 @@ func TestCloudDriveDownloader_RPCTimeoutAndInterceptor(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected stream timeout error")
 	}
-	if !apperrors.IsNetworkError(err) {
-		t.Fatalf("expected NetworkError on stream per-RPC timeout, got: %v", err)
+	if !apperrors.IsRetryable(err) {
+		t.Fatalf("expected retryable error on stream per-RPC timeout, got: %v", err)
 	}
 	backend.mu.Lock()
 	gotStreamAuth := backend.streamAuth
@@ -213,15 +214,15 @@ func TestCloudDriveDownloader_RPCTimeoutAndInterceptor(t *testing.T) {
 		t.Fatalf("stream authorization = %q, want %q", gotStreamAuth, "Bearer secret-token")
 	}
 
-	// 4. 若是调用方主动取消 ctx，则不视为 NetworkError
+	// 4. 若是调用方主动取消 ctx，则不可重试
 	callerCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = dl.ListTorrents(callerCtx)
 	if err == nil {
 		t.Fatal("expected canceled error")
 	}
-	if apperrors.IsNetworkError(err) {
-		t.Fatalf("caller cancellation should not be NetworkError: %v", err)
+	if apperrors.IsRetryable(err) {
+		t.Fatalf("caller cancellation should not be retryable: %v", err)
 	}
 }
 
@@ -437,8 +438,8 @@ func TestCloudDriveDownloader_CheckRequiresExistingSavePath(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when SavePath does not exist")
 	}
-	if apperrors.IsNetworkError(err) {
-		t.Fatalf("missing SavePath should not be classified as NetworkError: %v", err)
+	if !errors.Is(err, apperrors.ErrConfig) || apperrors.IsRetryable(err) {
+		t.Fatalf("missing SavePath should be ErrConfig and not retryable: %v", err)
 	}
 	if rpc.createFolderHits != 0 {
 		t.Fatalf("Check must not auto-create SavePath, CreateFolder hits = %d", rpc.createFolderHits)
@@ -468,7 +469,7 @@ func TestCloudDriveDownloader_GetTorrentFilesReturnsErrorWhenMissing(t *testing.
 	if err == nil {
 		t.Fatalf("expected error when downloaded entry is missing, got files=%v", files)
 	}
-	if apperrors.IsNetworkError(err) {
-		t.Fatalf("missing entry should not be classified as NetworkError: %v", err)
+	if !errors.Is(err, apperrors.ErrNotFound) || apperrors.IsRetryable(err) {
+		t.Fatalf("missing entry should be ErrNotFound and not retryable: %v", err)
 	}
 }

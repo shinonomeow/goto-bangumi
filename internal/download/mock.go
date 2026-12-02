@@ -5,21 +5,21 @@ import (
 	"fmt"
 	"sync"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
 
 var _ BaseDownloader = (*MockDownloader)(nil)
 
 // mockTorrent 模拟种子的内部状态
 type mockTorrent struct {
-	info       *model.TorrentDownloadInfo
+	info       *TorrentDownloadInfo
 	files      []string
 	queryCount int
 }
 
 // MockDownloader 有状态的模拟下载器，用于测试
 type MockDownloader struct {
-	config              *model.DownloaderConfig
+	config              *conf.DownloaderConfig
 	mu                  sync.RWMutex
 	torrents            map[string]*mockTorrent
 	completionThreshold int
@@ -33,7 +33,7 @@ func NewMockDownloader() *MockDownloader {
 }
 
 // Init 初始化下载器，加载预置数据
-func (d *MockDownloader) Init(config *model.DownloaderConfig) error {
+func (d *MockDownloader) Init(config *conf.DownloaderConfig) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.config = config
@@ -43,11 +43,11 @@ func (d *MockDownloader) Init(config *model.DownloaderConfig) error {
 	for hash, info := range MockTorrentInfos {
 		files := MockFiles[hash]
 		status := info.Status
-		if status == model.DownloadStatusUnknown {
-			status = model.DownloadStatusCompleted
+		if status == DownloadStatusUnknown {
+			status = DownloadStatusCompleted
 		}
 		d.torrents[hash] = &mockTorrent{
-			info: &model.TorrentDownloadInfo{
+			info: &TorrentDownloadInfo{
 				Hash:     hash,
 				Name:     hash,
 				Status:   status,
@@ -67,16 +67,16 @@ func (d *MockDownloader) Check(ctx context.Context) error {
 }
 
 // Add 添加种子
-func (d *MockDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) (string, error) {
+func (d *MockDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo, savePath string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
 	hash := extractHash(torrentInfo)
 	d.torrents[hash] = &mockTorrent{
-		info: &model.TorrentDownloadInfo{
+		info: &TorrentDownloadInfo{
 			Hash:     hash,
 			Name:     torrentInfo.Name,
-			Status:   model.DownloadStatusDownloading,
+			Status:   DownloadStatusDownloading,
 			ETA:      300,
 			SavePath: savePath,
 		},
@@ -97,27 +97,27 @@ func (d *MockDownloader) Delete(ctx context.Context, hashes []string) error {
 }
 
 // ListTorrents 批量返回当前所有模拟种子的状态，并自动推进未完成种子的下载进度
-func (d *MockDownloader) ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error) {
+func (d *MockDownloader) ListTorrents(ctx context.Context) ([]*TorrentDownloadInfo, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	result := make([]*model.TorrentDownloadInfo, 0, len(d.torrents))
+	result := make([]*TorrentDownloadInfo, 0, len(d.torrents))
 	for _, mt := range d.torrents {
-		if mt.info.Status != model.DownloadStatusError {
+		if mt.info.Status != DownloadStatusError {
 			mt.queryCount++
 			if mt.queryCount >= d.completionThreshold {
 				mt.info.ETA = 0
-				mt.info.Status = model.DownloadStatusCompleted
+				mt.info.Status = DownloadStatusCompleted
 			} else {
 				eta := 300 - mt.queryCount*100
 				eta = max(eta, 0)
 				mt.info.ETA = eta
-				mt.info.Status = model.DownloadStatusDownloading
+				mt.info.Status = DownloadStatusDownloading
 			}
 		}
 
 		// 返回副本
-		result = append(result, &model.TorrentDownloadInfo{
+		result = append(result, &TorrentDownloadInfo{
 			Hash:     mt.info.Hash,
 			Name:     mt.info.Name,
 			SavePath: mt.info.SavePath,
@@ -172,23 +172,23 @@ func (d *MockDownloader) Move(ctx context.Context, hashes []string, newLocation 
 }
 
 // AddMockTorrent 手动添加测试种子数据
-func (d *MockDownloader) AddMockTorrent(hash string, info *model.TorrentDownloadInfo, files []string) {
+func (d *MockDownloader) AddMockTorrent(hash string, info *TorrentDownloadInfo, files []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	status := info.Status
-	if status == model.DownloadStatusUnknown {
-		status = model.DownloadStatusCompleted
+	if status == DownloadStatusUnknown {
+		status = DownloadStatusCompleted
 	}
 	name := info.Name
 	if name == "" {
 		name = hash
 	}
 	queryCount := 0
-	if status == model.DownloadStatusCompleted {
+	if status == DownloadStatusCompleted {
 		queryCount = d.completionThreshold
 	}
 	d.torrents[hash] = &mockTorrent{
-		info: &model.TorrentDownloadInfo{
+		info: &TorrentDownloadInfo{
 			Hash:     hash,
 			Name:     name,
 			Status:   status,

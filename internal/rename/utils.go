@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/parser"
 )
@@ -17,7 +18,7 @@ func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*mode
 	if err != nil {
 		return nil, fmt.Errorf("list torrents for %s: %w", torrent.Name, err)
 	}
-	var downloadInfo *model.TorrentDownloadInfo
+	var downloadInfo *download.TorrentDownloadInfo
 	for _, item := range torrents {
 		if strings.EqualFold(item.Hash, torrent.DownloadUID) {
 			downloadInfo = item

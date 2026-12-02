@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/network"
 )
 
@@ -16,7 +16,7 @@ type TelegramNotifier struct {
 }
 
 // NewTelegramNotifier creates a ready-to-use Telegram notifier.
-func NewTelegramNotifier(config *model.NotificationConfig) (*TelegramNotifier, error) {
+func NewTelegramNotifier(config *conf.NotificationConfig) (*TelegramNotifier, error) {
 	if config.Token == "" || config.ChatID == "" {
 		return nil, fmt.Errorf("telegram requires token and chat_id")
 	}

@@ -10,14 +10,14 @@ import (
 	"strings"
 	"time"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
 
 const defaultProxyCheckURL = "https://cp.cloudflare.com/"
 
 // ParseProxyURL 将代理配置解析为 *url.URL。
 // 代理未启用时返回 (nil, nil)；配置非法时返回错误。
-func ParseProxyURL(cfg *model.ProxyConfig) (*url.URL, error) {
+func ParseProxyURL(cfg *conf.ProxyConfig) (*url.URL, error) {
 	if cfg == nil || !cfg.Enable {
 		return nil, nil
 	}
@@ -52,7 +52,7 @@ func ParseProxyURL(cfg *model.ProxyConfig) (*url.URL, error) {
 }
 
 // CheckProxy 测试代理连通性；targetURL 为空时使用默认检测地址。
-func CheckProxy(ctx context.Context, cfg *model.ProxyConfig, targetURL string) error {
+func CheckProxy(ctx context.Context, cfg *conf.ProxyConfig, targetURL string) error {
 	proxyURL, err := ParseProxyURL(cfg)
 	if err != nil {
 		return err

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
@@ -58,7 +59,7 @@ func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) 
 		_, err := r.db.Bangumi.GetByParseTitle(ctx, t.Name)
 		// 没有找到, 说明是新的番剧
 		// 先过一下基础 filter
-		if err != nil && errors.Is(err, database.ErrNotFound) {
+		if err != nil && errors.Is(err, apperrors.ErrNotFound) {
 			slog.Debug("[FindNewBangumi]没有找到番剧信息，可能是新的番剧", "种子名称", t.Name, "error", err)
 			if FilterTorrent(t, rssItem.IncludeFilter, rssItem.ExcludeFilter) {
 				// 要进行一个去重, 一些torrent 是没必要都解析的
@@ -83,7 +84,7 @@ func (r *Refresher) RefreshRSS(ctx context.Context, url string, runner *taskrunn
 		if FilterTorrent(t, metaData.IncludeFilter, metaData.ExcludeFilter) {
 			t.Bangumi = metaData
 			_ = r.db.Torrent.Create(ctx, t)
-			runner.Submit(model.NewAddTask(t, t.Bangumi))
+			runner.Submit(taskrunner.NewAddTask(t, t.Bangumi))
 		}
 	}
 }

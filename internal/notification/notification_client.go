@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
 
 // Client wraps a single Notifier selected by configuration.
@@ -17,7 +17,7 @@ type Client struct {
 var NotificationClient = &Client{}
 
 // Init initializes the notification client with the configured channel.
-func (c *Client) Init(config *model.NotificationConfig) {
+func (c *Client) Init(config *conf.NotificationConfig) {
 	if !config.Enable {
 		slog.Info("[Notification] Notification disabled")
 		return
@@ -49,7 +49,7 @@ func (c *Client) Send(ctx context.Context, message *Message) {
 }
 
 // SendTest 使用传入的通知配置即时发送一条测试通知并返回错误结果。
-func SendTest(ctx context.Context, config *model.NotificationConfig) error {
+func SendTest(ctx context.Context, config *conf.NotificationConfig) error {
 	if config == nil {
 		return fmt.Errorf("notification config is nil")
 	}

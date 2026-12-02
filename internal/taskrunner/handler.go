@@ -3,8 +3,6 @@ package taskrunner
 import (
 	"context"
 	"time"
-
-	"goto-bangumi/internal/model"
 )
 
 // PhaseResult 阶段执行结果。
@@ -18,7 +16,7 @@ type PhaseResult struct {
 }
 
 // PhaseFunc 阶段处理函数
-type PhaseFunc func(ctx context.Context, task *model.Task) PhaseResult
+type PhaseFunc func(ctx context.Context, task *Task) PhaseResult
 
 // BatchPhaseFunc 批量阶段处理函数，一次调用统一处理当前处于该阶段的全部任务。
 //
@@ -26,4 +24,4 @@ type PhaseFunc func(ctx context.Context, task *model.Task) PhaseResult
 //   - Err != nil：该任务不可重试失败，runner 会立即终止并移出调度；
 //   - PollAfter > 0：该任务留在当前批量阶段等待下轮检查，runner 取所有等待任务中最小的 PollAfter 作为整批轮询间隔；
 //   - Err == nil && PollAfter == 0：该任务完成当前阶段，推进到下一阶段。
-type BatchPhaseFunc func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult
+type BatchPhaseFunc func(ctx context.Context, tasks []*Task) map[*Task]PhaseResult

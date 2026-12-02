@@ -6,15 +6,44 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"goto-bangumi/internal/apperrors"
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/network"
 )
+
+// qbTorrentFile qBittorrent 种子文件信息
+// 对应 API: /api/v2/torrents/files
+type qbTorrentFile struct {
+	Availability float64 `json:"availability"` // 可用性
+	Index        int     `json:"index"`        // 文件索引
+	IsSeed       bool    `json:"is_seed"`      // 是否做种
+	Name         string  `json:"name"`         // 文件名（包含路径）
+	PieceRange   []int   `json:"piece_range"`  // 分片范围 [开始, 结束]
+	Priority     int     `json:"priority"`     // 优先级（0=不下载, 1=正常, 6=高, 7=最高）
+	Progress     float64 `json:"progress"`     // 下载进度 (0-1)
+	Size         int64   `json:"size"`         // 文件大小（字节）
+}
+
+// qbTorrentInfo qBittorrent 种子列表项信息
+// 对应 API: /api/v2/torrents/info
+type qbTorrentInfo struct {
+	Hash         string  `json:"hash"`          // 种子唯一标识（v1 或截取后的 v2 hash）
+	InfoHashV1   string  `json:"infohash_v1"`   // BitTorrent v1 info hash
+	InfoHashV2   string  `json:"infohash_v2"`   // BitTorrent v2 info hash
+	Name         string  `json:"name"`          // 种子名称
+	SavePath     string  `json:"save_path"`     // 保存路径
+	State        string  `json:"state"`         // 种子状态（downloading, uploading, error, missingFiles 等）
+	Progress     float64 `json:"progress"`      // 下载进度 (0-1)
+	Eta          int64   `json:"eta"`           // 预计剩余时间（秒，8640000 表示无穷大）
+	CompletionOn int64   `json:"completion_on"` // 完成时间（Unix 时间戳，-1 或 <=0 表示未完成）
+	Category     string  `json:"category"`      // 分类
+	Tags         string  `json:"tags"`          // 标签
+	Size         int64   `json:"size"`          // 选中文件总大小（字节）
+}
 
 // qBittorrent WebUI API 路径定义
 const (
@@ -39,7 +68,7 @@ var _ BaseDownloader = (*QBittorrentDownloader)(nil)
 type QBittorrentDownloader struct {
 	client  *network.Client
 	baseURL string
-	config  *model.DownloaderConfig
+	config  *conf.DownloaderConfig
 }
 
 // NewQBittorrentDownloader 创建新的 qBittorrent 下载器
@@ -48,7 +77,7 @@ func NewQBittorrentDownloader() *QBittorrentDownloader {
 }
 
 // Init 初始化下载器
-func (d *QBittorrentDownloader) Init(config *model.DownloaderConfig) error {
+func (d *QBittorrentDownloader) Init(config *conf.DownloaderConfig) error {
 	if config == nil {
 		return fmt.Errorf("配置不能为空")
 	}
@@ -110,11 +139,15 @@ func (d *QBittorrentDownloader) endpoint(path string, query url.Values) string {
 // Check 检查连通性和 API key 是否可用 (需要 qBittorrent 5.2.0+)
 func (d *QBittorrentDownloader) Check(ctx context.Context) error {
 	if strings.TrimSpace(d.config.Token) == "" {
-		return fmt.Errorf("[qBittorrent] API key 为空，请配置 token")
+		return apperrors.New(apperrors.ErrConfig, "[qBittorrent] API key 为空，请配置 token")
 	}
 
 	if _, err := d.client.Get(ctx, d.endpoint(qbAPIVersion, nil)); err != nil {
-		return classifyQBError("检查", err)
+		// 暂时性故障与 ctx 取消原样返回；其余失败（401/403 token 无效、404 地址配错等）统一视为配置问题
+		if apperrors.IsRetryable(err) || ctx.Err() != nil {
+			return fmt.Errorf("[qBittorrent] 检查连通性: %w", err)
+		}
+		return apperrors.Mark(fmt.Errorf("[qBittorrent] 检查失败，请检查地址与 token 配置（需要 qBittorrent 5.2.0+）: %w", err), apperrors.ErrConfig)
 	}
 	return nil
 }
@@ -123,20 +156,17 @@ func (d *QBittorrentDownloader) Check(ctx context.Context) error {
 func (d *QBittorrentDownloader) GetTorrentFiles(ctx context.Context, hash string) ([]string, error) {
 	body, err := d.client.Get(ctx, d.endpoint(qbAPIGetFiles, url.Values{"hash": {hash}}))
 	if err != nil {
-		// 404 表示种子不存在，直接报错暴露问题而非静默返回空列表
-		if apperrors.GetStatusCode(err) == http.StatusNotFound {
-			return nil, fmt.Errorf("[qBittorrent] 找不到种子: %s", hash)
-		}
-		return nil, classifyQBError("获取文件列表", err)
+		// 404 表示种子不存在，network 已标记为 ErrNotFound，直接报错暴露问题而非静默返回空列表
+		return nil, fmt.Errorf("[qBittorrent] 获取文件列表 (hash=%s): %w", hash, err)
 	}
 
 	respText := string(body)
 	if strings.Contains(respText, "Not Found") {
-		return nil, fmt.Errorf("[qBittorrent] 找不到种子: %s", hash)
+		return nil, apperrors.New(apperrors.ErrNotFound, "[qBittorrent] 找不到种子: "+hash)
 	}
 
 	slog.Debug("[qBittorrent] 获取种子文件列表响应", "hash", hash, "response", respText)
-	var files []model.QBTorrentFile
+	var files []qbTorrentFile
 	if err := json.Unmarshal(body, &files); err != nil {
 		return nil, fmt.Errorf("解析文件列表失败: %w", err)
 	}
@@ -150,35 +180,32 @@ func (d *QBittorrentDownloader) GetTorrentFiles(ctx context.Context, hash string
 
 // ListTorrents 批量获取 GotoBangumi 分类下所有种子的状态列表
 // 下载器只提供纯列表并完成字段映射，不做按 hash 匹配，由上层统一检查
-func (d *QBittorrentDownloader) ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error) {
+func (d *QBittorrentDownloader) ListTorrents(ctx context.Context) ([]*TorrentDownloadInfo, error) {
 	query := url.Values{
 		"category": {qbCategory},
 	}
 
-	var items []model.QBTorrentInfo
+	var items []qbTorrentInfo
 	if err := d.client.GetJSON(ctx, d.endpoint(qbAPIInfo, query), &items); err != nil {
-		if apperrors.IsParseError(err) {
-			return nil, fmt.Errorf("解析种子列表失败: %w", err)
-		}
-		return nil, classifyQBError("获取种子列表", err)
+		return nil, fmt.Errorf("[qBittorrent] 获取种子列表: %w", err)
 	}
 
-	result := make([]*model.TorrentDownloadInfo, 0, len(items))
+	result := make([]*TorrentDownloadInfo, 0, len(items))
 	for _, item := range items {
-		info := &model.TorrentDownloadInfo{
+		info := &TorrentDownloadInfo{
 			Hash:       strings.ToLower(item.Hash),
 			InfoHashV1: strings.ToLower(item.InfoHashV1),
 			InfoHashV2: strings.ToLower(item.InfoHashV2),
 			Name:       item.Name,
 			SavePath:   item.SavePath,
 			ETA:        int(item.Eta),
-			Status:     model.DownloadStatusDownloading,
+			Status:     DownloadStatusDownloading,
 		}
 		switch {
 		case item.State == "error" || item.State == "missingFiles":
-			info.Status = model.DownloadStatusError
+			info.Status = DownloadStatusError
 		case item.CompletionOn > 0:
-			info.Status = model.DownloadStatusCompleted
+			info.Status = DownloadStatusCompleted
 		}
 		result = append(result, info)
 	}
@@ -186,7 +213,7 @@ func (d *QBittorrentDownloader) ListTorrents(ctx context.Context) ([]*model.Torr
 }
 
 // Add 添加种子
-func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) (string, error) {
+func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo, savePath string) (string, error) {
 	// 准备基础表单数据
 	data := map[string]string{
 		"savepath": savePath,
@@ -210,7 +237,7 @@ func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *model.Torr
 		body, err = d.client.PostForm(ctx, d.endpoint(qbAPIAdd, nil), data)
 	}
 	if err != nil {
-		return "", classifyQBError("添加种子", err)
+		return "", fmt.Errorf("[qBittorrent] 添加种子: %w", err)
 	}
 
 	respText := strings.ToLower(string(body))
@@ -228,7 +255,10 @@ func (d *QBittorrentDownloader) Delete(ctx context.Context, hashes []string) err
 		"hashes":      strings.Join(hashes, "|"),
 		"deleteFiles": "true",
 	})
-	return classifyQBError("删除种子", err)
+	if err != nil {
+		return fmt.Errorf("[qBittorrent] 删除种子: %w", err)
+	}
+	return nil
 }
 
 // Rename 重命名种子文件
@@ -239,11 +269,8 @@ func (d *QBittorrentDownloader) Rename(ctx context.Context, torrentHash, oldPath
 		"newPath": newPath,
 	})
 	if err != nil {
-		// 409 表示文件已存在
-		if apperrors.GetStatusCode(err) == http.StatusConflict {
-			return fmt.Errorf("[qBittorrent] 重命名失败，文件已存在 (%s -> %s)", oldPath, newPath)
-		}
-		return classifyQBError("重命名", err)
+		// 409 表示目标文件已存在，network 不打标签，任务终止；状态码保留在错误信息中
+		return fmt.Errorf("[qBittorrent] 重命名 (%s -> %s): %w", oldPath, newPath, err)
 	}
 	return nil
 }
@@ -254,5 +281,8 @@ func (d *QBittorrentDownloader) Move(ctx context.Context, hashes []string, newLo
 		"hashes":   strings.Join(hashes, "|"),
 		"location": newLocation,
 	})
-	return classifyQBError("移动种子", err)
+	if err != nil {
+		return fmt.Errorf("[qBittorrent] 移动种子: %w", err)
+	}
+	return nil
 }

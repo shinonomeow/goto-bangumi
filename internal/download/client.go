@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/network"
 )
 
@@ -23,7 +23,7 @@ func NewDownloadClient() *DownloadClient {
 	return &DownloadClient{}
 }
 
-func (c *DownloadClient) Init(config *model.DownloaderConfig) error {
+func (c *DownloadClient) Init(config *conf.DownloaderConfig) error {
 	c.SavePath = config.SavePath
 
 	downloaderType := strings.ToLower(config.Type)
@@ -56,7 +56,7 @@ func (c *DownloadClient) CheckConnection(ctx context.Context) error {
 // Add 添加种子，返回主 info hash（统一小写）
 func (c *DownloadClient) Add(ctx context.Context, url, savePath string) (string, error) {
 	// 解析种子或磁力链接
-	var torrentInfo *model.TorrentInfo
+	var torrentInfo *TorrentInfo
 	var err error
 
 	if !strings.HasPrefix(url, "magnet:") {
@@ -110,6 +110,6 @@ func (c *DownloadClient) GetTorrentFiles(ctx context.Context, hash string) ([]st
 }
 
 // ListTorrents 批量获取下载器中的种子状态列表
-func (c *DownloadClient) ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error) {
+func (c *DownloadClient) ListTorrents(ctx context.Context) ([]*TorrentDownloadInfo, error) {
 	return c.Downloader.ListTorrents(ctx)
 }

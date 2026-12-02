@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"goto-bangumi/internal/database"
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/refresh"
 	"goto-bangumi/internal/rss"
@@ -195,7 +195,7 @@ func (s *Server) handleSubscribeRSS(w http.ResponseWriter, r *http.Request) {
 
 	rssItem, err := s.db.RSS.GetByURL(r.Context(), link)
 	if err != nil {
-		if !errors.Is(err, database.ErrNotFound) {
+		if !errors.Is(err, apperrors.ErrNotFound) {
 			slog.Error("[api] 查询 RSS 失败", "url", link, "error", err)
 			writeError(w, http.StatusInternalServerError, "Failed to query RSS", "查询 RSS 失败")
 			return
@@ -259,7 +259,7 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), bangumiID)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeJSON(w, http.StatusOK, []rssTorrentDTO{})
 			return
 		}
@@ -336,7 +336,7 @@ func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), bangumiID)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusNotAcceptable, "Bangumi not found", "找不到对应的番剧")
 			return
 		}
@@ -390,7 +390,7 @@ func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 
 	existing, err := s.db.Torrent.GetByURL(r.Context(), link)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusNotAcceptable, "Torrent not found", "找不到该种子记录")
 			return
 		}
@@ -430,7 +430,7 @@ func (s *Server) handleDisableTorrent(w http.ResponseWriter, r *http.Request) {
 
 	t, err := s.db.Torrent.GetByURL(r.Context(), link)
 	if err != nil {
-		if !errors.Is(err, database.ErrNotFound) {
+		if !errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
 			return
 		}

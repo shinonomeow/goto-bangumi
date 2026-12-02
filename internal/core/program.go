@@ -54,8 +54,8 @@ type Program struct {
 	running           atomic.Bool
 	rtMu              sync.RWMutex
 	active            *runtime
-	loadConfig        func() *model.Config
-	initDownloader    func(*model.DownloaderConfig) (*download.DownloadClient, error)
+	loadConfig        func() *conf.Config
+	initDownloader    func(*conf.DownloaderConfig) (*download.DownloadClient, error)
 	checkRetryInitial time.Duration
 	checkRetryMax     time.Duration
 }
@@ -81,7 +81,7 @@ func NewProgram(db *database.DB) *Program {
 	}
 }
 
-func defaultInitDownloader(cfg *model.DownloaderConfig) (*download.DownloadClient, error) {
+func defaultInitDownloader(cfg *conf.DownloaderConfig) (*download.DownloadClient, error) {
 	dl := download.NewDownloadClient()
 	if err := dl.Init(cfg); err != nil {
 		return nil, err
@@ -114,7 +114,7 @@ func (p *Program) sendCmd(ctx context.Context, kind cmdKind) error {
 	select {
 	case p.cmdCh <- programCmd{kind: kind, reply: reply}:
 	case <-p.stopped:
-		return errors.New("[program] 程序已停止，无法执行操作")
+		return apperrors.New(apperrors.ErrUnavailable, "[program] 程序已停止，无法执行操作")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -123,7 +123,7 @@ func (p *Program) sendCmd(ctx context.Context, kind cmdKind) error {
 	case err := <-reply:
 		return err
 	case <-p.stopped:
-		return errors.New("[program] 程序已停止，操作中止")
+		return apperrors.New(apperrors.ErrUnavailable, "[program] 程序已停止，操作中止")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -146,7 +146,7 @@ func (p *Program) setActiveRuntime(rt *runtime) {
 func (p *Program) CheckDownloader(ctx context.Context) error {
 	rt := p.currentRuntime()
 	if rt == nil || rt.downloader == nil {
-		return errors.New("[program] 下载器未初始化或后台服务未运行")
+		return apperrors.New(apperrors.ErrUnavailable, "[program] 下载器未初始化或后台服务未运行")
 	}
 	return rt.downloader.CheckConnection(ctx)
 }
@@ -155,7 +155,7 @@ func (p *Program) CheckDownloader(ctx context.Context) error {
 func (p *Program) RefreshAllRSS(ctx context.Context) error {
 	rt := p.currentRuntime()
 	if rt == nil || rt.refresher == nil || rt.runner == nil {
-		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
+		return apperrors.New(apperrors.ErrUnavailable, "[program] 后台服务未运行，无法刷新 RSS")
 	}
 	rssList, err := p.db.RSS.ListActive(ctx)
 	if err != nil {
@@ -177,11 +177,11 @@ func (p *Program) RefreshAllRSS(ctx context.Context) error {
 // RefreshRSS 立即使用当前运行代次刷新单个 RSS 订阅。
 func (p *Program) RefreshRSS(ctx context.Context, item *model.RSSItem) error {
 	if item == nil {
-		return errors.New("[program] RSS 项为空")
+		return apperrors.New(apperrors.ErrInvalid, "[program] RSS 项为空")
 	}
 	rt := p.currentRuntime()
 	if rt == nil || rt.refresher == nil || rt.runner == nil {
-		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
+		return apperrors.New(apperrors.ErrUnavailable, "[program] 后台服务未运行，无法刷新 RSS")
 	}
 	rt.refresher.FindNewBangumi(ctx, item)
 	if err := ctx.Err(); err != nil {
@@ -198,7 +198,7 @@ func (p *Program) DeleteDownloads(ctx context.Context, hashes []string) error {
 	}
 	rt := p.currentRuntime()
 	if rt == nil || rt.downloader == nil {
-		return errors.New("[program] 下载器未初始化或后台服务未运行")
+		return apperrors.New(apperrors.ErrUnavailable, "[program] 下载器未初始化或后台服务未运行")
 	}
 	return rt.downloader.Delete(ctx, hashes)
 }
@@ -206,13 +206,13 @@ func (p *Program) DeleteDownloads(ctx context.Context, hashes []string) error {
 // SubmitDownload 向当前运行代次的任务执行器提交单个种子下载任务。
 func (p *Program) SubmitDownload(_ context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error {
 	if torrent == nil {
-		return errors.New("[program] 种子为空")
+		return apperrors.New(apperrors.ErrInvalid, "[program] 种子为空")
 	}
 	rt := p.currentRuntime()
 	if rt == nil || rt.runner == nil {
-		return errors.New("[program] 后台服务未运行，无法提交下载任务")
+		return apperrors.New(apperrors.ErrUnavailable, "[program] 后台服务未运行，无法提交下载任务")
 	}
-	rt.runner.Submit(model.NewAddTask(torrent, bangumi))
+	rt.runner.Submit(taskrunner.NewAddTask(torrent, bangumi))
 	return nil
 }
 
@@ -260,7 +260,7 @@ func (p *Program) Run(ctx context.Context) error {
 
 		// 启动后台任务前先强制检查下载器：
 		// - 鉴权/配置错误立即停止重试并停留在暂停态，保留 WebUI 供用户修正配置
-		// - 网络错误自动退避重试，期间仍响应 Stop / Reload / 进程退出
+		// - 暂时性错误（网络不可达等）自动退避重试，期间仍响应 Stop / Reload / 进程退出
 		ready, nextRun, nextPending, exited := p.waitDownloaderReady(ctx, rt, &pendingReply)
 		if exited {
 			slog.Info("程序已停止")
@@ -330,7 +330,7 @@ func (p *Program) Run(ctx context.Context) error {
 
 // waitDownloaderReady 在后台实例正式激活前执行下载器连通性检查：
 // 仅在检查通过后返回 ready=true；遇到不可重试错误（如 API key 无效、路径异常）直接放弃；
-// 遇到网络错误按指数退避自动重试，并在检查与等待期间持续响应 Stop / Reload / 退出信号。
+// 遇到暂时性错误（apperrors.IsRetryable）按指数退避自动重试，并在检查与等待期间持续响应 Stop / Reload / 退出信号。
 func (p *Program) waitDownloaderReady(
 	ctx context.Context,
 	rt *runtime,
@@ -397,15 +397,15 @@ func (p *Program) waitDownloaderReady(
 			return true, true, nil, false
 		}
 
-		if !apperrors.IsNetworkError(checkErr) {
-			// API key 无效、SavePath 非法等非网络错误不重试，保留 WebUI 供用户修正配置后重载
+		if !apperrors.IsRetryable(checkErr) {
+			// API key 无效、SavePath 非法（ErrConfig）等不可重试错误不重试，保留 WebUI 供用户修正配置后重载
 			slog.Error("[program] 下载器检查失败，停止自动重试", "error", checkErr)
 			replyPending(checkErr)
 			closeRT()
 			return false, false, nil, false
 		}
 
-		// 网络错误：自动退避重试；若本次由手动 Start/Reload 触发，先回复错误避免接口长时间阻塞
+		// 暂时性错误（ErrTransient）：自动退避重试；若本次由手动 Start/Reload 触发，先回复错误避免接口长时间阻塞
 		slog.Warn("[program] 下载器网络不可达，稍后自动重试", "retryIn", retryDelay, "error", checkErr)
 		replyPending(checkErr)
 
@@ -437,9 +437,9 @@ func (p *Program) waitDownloaderReady(
 }
 
 // buildRuntime 根据当前配置初始化并组装新一代后台组件（需在旧代次完全停止后调用）。
-func (p *Program) buildRuntime(cfg *model.Config) (*runtime, error) {
+func (p *Program) buildRuntime(cfg *conf.Config) (*runtime, error) {
 	if cfg == nil {
-		return nil, errors.New("[program] 配置未初始化")
+		return nil, apperrors.New(apperrors.ErrConfig, "[program] 配置未初始化")
 	}
 
 	// 动态调整日志等级
@@ -472,9 +472,9 @@ func (p *Program) buildRuntime(cfg *model.Config) (*runtime, error) {
 	renamer := rename.New(p.db, downloader)
 	refresher := refresh.New(p.db)
 	runner := taskrunner.New(8, 4)
-	runner.Register(model.PhaseAdding, handlers.NewAddHandler(p.db, downloader))                   // 添加到下载器（持有下载槽位）
-	runner.RegisterBatch(model.PhaseDownloading, handlers.NewDownloadingHandler(p.db, downloader)) // 批量检查入列与下载进度
-	runner.Register(model.PhaseRenaming, handlers.NewRenameHandler(p.db, renamer))                   // 重命名文件
+	runner.Register(taskrunner.PhaseAdding, handlers.NewAddHandler(p.db, downloader))                   // 添加到下载器（持有下载槽位）
+	runner.RegisterBatch(taskrunner.PhaseDownloading, handlers.NewDownloadingHandler(p.db, downloader)) // 批量检查入列与下载进度
+	runner.Register(taskrunner.PhaseRenaming, handlers.NewRenameHandler(p.db, renamer))                   // 重命名文件
 
 	// 创建调度器并注册定时任务
 	sched := scheduler.New()

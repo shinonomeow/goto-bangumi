@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
-	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/refresh"
 	"goto-bangumi/internal/taskrunner"
 )
@@ -24,7 +24,7 @@ type RSSRefreshTask struct {
 }
 
 // NewRSSRefreshTask 创建 RSS 刷新任务
-func NewRSSRefreshTask(programConfig model.ProgramConfig, runner *taskrunner.TaskRunner, db *database.DB, refresher *refresh.Refresher) *RSSRefreshTask {
+func NewRSSRefreshTask(programConfig conf.ProgramConfig, runner *taskrunner.TaskRunner, db *database.DB, refresher *refresh.Refresher) *RSSRefreshTask {
 	interval := programConfig.RssTime
 
 	task := &RSSRefreshTask{

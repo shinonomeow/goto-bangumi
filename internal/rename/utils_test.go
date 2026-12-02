@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
 )
@@ -13,7 +14,7 @@ func TestGenPath(t *testing.T) {
 		name        string
 		torrentName string
 		bangumi     *model.Bangumi
-		config      *model.BangumiRenameConfig
+		config      *conf.BangumiRenameConfig
 		wantPath    string
 		wantEpisode int
 	}{
@@ -24,7 +25,7 @@ func TestGenPath(t *testing.T) {
 				OfficialTitle: "败犬女主太多了",
 				Season:        1,
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  false,
 				Group: false,
 			},
@@ -39,7 +40,7 @@ func TestGenPath(t *testing.T) {
 				Season:        1,
 				Year:          "2024",
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  true,
 				Group: false,
 			},
@@ -53,7 +54,7 @@ func TestGenPath(t *testing.T) {
 				OfficialTitle: "败犬女主太多了",
 				Season:        1,
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  false,
 				Group: true,
 			},
@@ -68,7 +69,7 @@ func TestGenPath(t *testing.T) {
 				Season:        1,
 				Year:          "2024",
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  true,
 				Group: true,
 			},
@@ -83,7 +84,7 @@ func TestGenPath(t *testing.T) {
 				Season:        2,
 				Offset:        12,
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  false,
 				Group: false,
 			},
@@ -97,7 +98,7 @@ func TestGenPath(t *testing.T) {
 				OfficialTitle: "败犬女主太多了",
 				Season:        1,
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  false,
 				Group: false,
 			},
@@ -111,7 +112,7 @@ func TestGenPath(t *testing.T) {
 				OfficialTitle: "海贼王",
 				Season:        1,
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  false,
 				Group: false,
 			},
@@ -126,7 +127,7 @@ func TestGenPath(t *testing.T) {
 				Season:        1,
 				Year:          "",
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  true,
 				Group: false,
 			},
@@ -140,7 +141,7 @@ func TestGenPath(t *testing.T) {
 				OfficialTitle: "我的英雄学院",
 				Season:        7,
 			},
-			config: &model.BangumiRenameConfig{
+			config: &conf.BangumiRenameConfig{
 				Year:  false,
 				Group: false,
 			},
@@ -169,7 +170,7 @@ func TestGenPath(t *testing.T) {
 
 func TestGenPath_ParseFailed(t *testing.T) {
 	// 设置配置
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
 	})
@@ -194,7 +195,7 @@ func TestGenPath_ParseFailed(t *testing.T) {
 }
 
 func TestGenPath_NegativeOffset(t *testing.T) {
-	Init(&model.BangumiRenameConfig{
+	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
 	})
@@ -221,7 +222,7 @@ func TestGenPath_NegativeOffset(t *testing.T) {
 func TestGetBangumi(t *testing.T) {
 	// 初始化 MockDownloader
 	mockDownloader := download.NewMockDownloader()
-	mockConfig := &model.DownloaderConfig{
+	mockConfig := &conf.DownloaderConfig{
 		SavePath: "",
 		Type:     "mock",
 	}

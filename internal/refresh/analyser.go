@@ -2,6 +2,7 @@ package refresh
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -26,11 +27,11 @@ func OfficialTitleParse(ctx context.Context, torrent *model.Torrent) (*model.Ban
 			bangumi.MikanItem = mikanInfo
 			bangumi.Season = mikanInfo.Season
 		} else {
-			slog.Debug("[OfficialTitleParse] mikan 解析失败", "种子名称", torrent.Name, "error", err)
-			// 网络错误直接返回,不做后面的解析
-			if apperrors.IsNetworkError(err) {
+			// 暂时性错误/取消直接返回, 不做后面的解析, 下轮再试; 未收录(ErrNotFound)或页面解析失败则降级到 TMDB
+			if abortAnalyse(err) {
 				return nil, err
 			}
+			slog.Debug("[OfficialTitleParse] mikan 解析失败，降级到 TMDB", "种子名称", torrent.Name, "error", err)
 		}
 	}
 	if bangumi.Parse == "bangumi" {
@@ -47,6 +48,10 @@ func OfficialTitleParse(ctx context.Context, torrent *model.Torrent) (*model.Ban
 		}
 
 		tmdbInfo, err := tmdbParse.TMDBParse(ctx, title, "zh")
+		// 暂时性错误下轮重试; TMDB API key 无效(ErrConfig)要暴露给用户, 不能静默降级
+		if err != nil && abortAnalyse(err) {
+			return nil, err
+		}
 		// 当 tmdb 也没有找到信息的时候，如果 mikan 也没有找到， 报错
 		if err != nil {
 			if bangumi.OfficialTitle == "" {
@@ -100,7 +105,18 @@ func FilterTorrent(torrent *model.Torrent,include string,exclude string) bool {
 	return true
 }
 
-// TorrentToBangumi 从 torrent 解析出 bangumi 信息,只会反回网络错误
+// abortAnalyse 判断元数据解析错误是否应中止本次番剧创建（而不是降级为标题解析结果）：
+//   - 暂时性错误（apperrors.IsRetryable）：下轮刷新再试，避免用降级结果入库
+//   - 配置错误（apperrors.ErrConfig，如 TMDB API key 无效）：需要暴露给用户修正
+//   - ctx 取消/超时：直接退出
+func abortAnalyse(err error) bool {
+	return apperrors.IsRetryable(err) ||
+		errors.Is(err, apperrors.ErrConfig) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+// TorrentToBangumi 从 torrent 解析出 bangumi 信息,只会返回 abortAnalyse 判定为需要中止的错误
 func TorrentToBangumi(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error) {
 	bangumi, err := OfficialTitleParse(ctx, torrent)
 	metaInfo := parser.ParseTitle(torrent.Name)
@@ -109,11 +125,9 @@ func TorrentToBangumi(ctx context.Context, torrent *model.Torrent, rssLink strin
 	// 2. 网络的问题 , 这会导致永远无法出来这个番剧,这是不对的
 	// TODO: 后面会有一些合并， 现在先放着
 	// bangumi, err = OfficialTitleParse(torrent)
-	// 对于网络错误, 不添加
-	if err != nil && bangumi == nil {
-		if apperrors.IsNetworkError(err) {
-			return nil, err
-		}
+	// 对于暂时性错误/配置错误/取消, 不添加
+	if err != nil && abortAnalyse(err) {
+		return nil, err
 	}
 	// 解析错误主要是 tmdb 没有找到对应的番剧
 	// mikan 能解析成功的话,这里不会是 nil
@@ -133,8 +147,12 @@ func TorrentToBangumi(ctx context.Context, torrent *model.Torrent, rssLink strin
 
 func (r *Refresher) createBangumi(ctx context.Context, torrent *model.Torrent, rssItem *model.RSSItem) {
 	bangumi, err := TorrentToBangumi(ctx, torrent, rssItem.Link)
-	if err != nil && apperrors.IsNetworkError(err) {
-		slog.Warn("[createBangumi] 网络错误，跳过该番剧的添加", "种子名称", torrent.Name, "error", err)
+	if err != nil {
+		if errors.Is(err, apperrors.ErrConfig) {
+			slog.Error("[createBangumi] 配置有误，跳过该番剧的添加，请检查配置", "种子名称", torrent.Name, "error", err)
+		} else {
+			slog.Warn("[createBangumi] 暂时性错误，跳过该番剧的添加，下轮刷新重试", "种子名称", torrent.Name, "error", err)
+		}
 		return
 	}
 	// 对 mikan 部份错误进行处理

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 
 	"gorm.io/gorm"
@@ -165,7 +166,7 @@ func (t *TorrentDB) ListByBangumi(ctx context.Context, title string, season int,
 	var bangumi model.Bangumi
 	err := t.gorm.WithContext(ctx).Where("official_title = ? AND season = ? AND rss_link = ?", title, season, rssLink).First(&bangumi).Error
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, err
@@ -199,7 +200,7 @@ func (t *TorrentDB) CheckNew(ctx context.Context, torrents []*model.Torrent) ([]
 
 	for _, torrent := range torrents {
 		existing, err := t.GetByURL(ctx, torrent.Link)
-		if err != nil && !errors.Is(err, ErrNotFound) {
+		if err != nil && !errors.Is(err, apperrors.ErrNotFound) {
 			return nil, fmt.Errorf("check torrent exists (link=%s): %w", torrent.Link, err)
 		}
 		// 不存在的种子

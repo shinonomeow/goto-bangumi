@@ -2,8 +2,11 @@ package refresh
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 )
@@ -185,6 +188,47 @@ func TestTorrentToBangumi(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAbortAnalyse(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"暂时性错误中止", apperrors.Mark(errors.New("timeout"), apperrors.ErrTransient), true},
+		{"配置错误中止", fmt.Errorf("TMDB search: %w", apperrors.Mark(errors.New("HTTP 401"), apperrors.ErrConfig)), true},
+		{"ctx取消中止", context.Canceled, true},
+		{"未收录降级", apperrors.Mark(errors.New("HTTP 404"), apperrors.ErrNotFound), false},
+		{"解析失败降级", errors.New("RSS link not found"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := abortAnalyse(tt.err); got != tt.want {
+				t.Fatalf("abortAnalyse(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTorrentToBangumi_MikanNotFoundFallsBackToTMDB(t *testing.T) {
+	// Mikan 页面未登记在 TestMain fixtures 中，返回 404（ErrNotFound），应降级到 TMDB 而不是中止
+	torrent := &model.Torrent{
+		Name:     "[ANi] 败犬女主太多了！ - 02 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
+		Link:     "magnet:?xt=urn:btih:MIKAN404",
+		Homepage: "https://mikanani.me/Home/Episode/0000000000000000000000000000000000000404",
+	}
+
+	b, err := TorrentToBangumi(context.Background(), torrent, "https://mikanani.me/RSS/test")
+	if err != nil {
+		t.Fatalf("TorrentToBangumi() error = %v, want nil", err)
+	}
+	if b.MikanItem != nil {
+		t.Errorf("MikanItem = %+v, want nil", b.MikanItem)
+	}
+	if b.TmdbItem == nil || b.TmdbItem.ID != 241535 {
+		t.Errorf("TmdbItem = %+v, want TMDB 241535", b.TmdbItem)
 	}
 }
 

@@ -1,4 +1,4 @@
-package model
+package conf
 
 // Config is the top-level configuration struct containing all sub-configs.
 type Config struct {
@@ -18,12 +18,12 @@ type ProgramConfig struct {
 }
 
 type DownloaderConfig struct {
-	Type     string `toml:"type" env:"TYPE" env-default:"qbittorrent"`
-	SavePath string `toml:"path" env:"PATH" env-default:"/downloads/Bangumi"`
+	Type      string `toml:"type" env:"TYPE" env-default:"qbittorrent"`
+	SavePath  string `toml:"path" env:"PATH" env-default:"/downloads/Bangumi"`
 	MediaPath string `toml:"media_path" env:"MEDIA_PATH" env-default:"/downloads/Bangumi"`
-	Host     string `toml:"host" env:"HOST" env-default:"127.0.0.1:8080"`
-	Ssl      bool   `toml:"ssl" env:"SSL" env-default:"false"`
-	Token    string `toml:"token" env:"TOKEN"`
+	Host      string `toml:"host" env:"HOST" env-default:"127.0.0.1:8080"`
+	Ssl       bool   `toml:"ssl" env:"SSL" env-default:"false"`
+	Token     string `toml:"token" env:"TOKEN"`
 }
 
 type RssParserConfig struct {
@@ -48,4 +48,14 @@ type NotificationConfig struct {
 	Type   string `toml:"type" env:"TYPE" env-default:"telegram"`
 	Token  string `toml:"token" env:"TOKEN"`
 	ChatID string `toml:"chat_id" env:"CHAT_ID"`
+}
+
+// ProxyConfig represents proxy configuration
+type ProxyConfig struct {
+	Enable   bool   `toml:"enable" env:"ENABLE" env-default:"false"`
+	Type     string `toml:"type" env:"TYPE" env-default:"http"`
+	Host     string `toml:"host" env:"HOST"`
+	Port     int    `toml:"port" env:"PORT" env-default:"0"`
+	Username string `toml:"username" env:"USERNAME"`
+	Password string `toml:"password" env:"PASSWORD"`
 }

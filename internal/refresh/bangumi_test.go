@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/parser"
@@ -153,7 +154,7 @@ func TestRefreshRSS(t *testing.T) {
 
 	// 设置 parser config，让 FindNewBangumi 创建的 bangumi 带上 exclude filter
 	oldConfig := parser.ParserConfig
-	parser.ParserConfig = &model.RssParserConfig{
+	parser.ParserConfig = &conf.RssParserConfig{
 		Filter: []string{"合集"},
 	}
 	defer func() { parser.ParserConfig = oldConfig }()
@@ -199,7 +200,7 @@ func TestRefreshRSS(t *testing.T) {
 	// 4. 创建 TaskRunner 并调用 RefreshRSS
 	runner := taskrunner.New(4, 5)
 	// 注册一个空的 handler，让 submit 能成功
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) taskrunner.PhaseResult {
+	runner.Register(taskrunner.PhaseAdding, func(ctx context.Context, task *taskrunner.Task) taskrunner.PhaseResult {
 		return taskrunner.PhaseResult{}
 	})
 	runCtx, cancelRunner := context.WithCancel(ctx)

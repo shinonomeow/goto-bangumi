@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"goto-bangumi/internal/database"
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 )
 
@@ -100,7 +100,7 @@ func (s *Server) handleGetBangumi(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Bangumi not found", "番剧不存在")
 			return
 		}
@@ -122,7 +122,7 @@ func (s *Server) handleUpdateBangumi(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Bangumi not found", "番剧不存在")
 			return
 		}
@@ -285,7 +285,7 @@ func (s *Server) handleEnableBangumi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.db.Bangumi.Enable(r.Context(), id); err != nil {
-		if errors.Is(err, database.ErrNotFound) {
+		if errors.Is(err, apperrors.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Bangumi not found", "番剧不存在")
 			return
 		}

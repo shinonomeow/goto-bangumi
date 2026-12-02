@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
 
 const (
@@ -243,7 +243,7 @@ func (s *Server) handleUpdatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.updateConfig(func(c *model.Config) {
+	if err := s.updateConfig(func(c *conf.Config) {
 		c.Program.PassWord = body.Password
 	}); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Failed to save password", "保存密码失败")

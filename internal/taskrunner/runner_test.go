@@ -16,7 +16,7 @@ func TestSubmitDeduplicatesAndAllowsResubmitAfterFinish(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		select {
 		case <-started:
 		default:
@@ -27,11 +27,11 @@ func TestSubmitDeduplicatesAndAllowsResubmitAfterFinish(t *testing.T) {
 	})
 	startRunner(t, runner)
 
-	t1 := model.NewAddTask(&model.Torrent{Link: "dup-link", Name: "dup"}, model.NewBangumi())
+	t1 := NewAddTask(&model.Torrent{Link: "dup-link", Name: "dup"}, model.NewBangumi())
 	if !runner.Submit(t1) {
 		t.Fatal("first Submit should succeed")
 	}
-	if runner.Submit(model.NewAddTask(&model.Torrent{Link: "dup-link", Name: "dup-2"}, model.NewBangumi())) {
+	if runner.Submit(NewAddTask(&model.Torrent{Link: "dup-link", Name: "dup-2"}, model.NewBangumi())) {
 		t.Fatal("duplicate Submit while active should return false")
 	}
 
@@ -41,7 +41,7 @@ func TestSubmitDeduplicatesAndAllowsResubmitAfterFinish(t *testing.T) {
 		return activeCount(runner) == 0 && len(runner.downloadSem) == 0
 	})
 
-	t2 := model.NewAddTask(&model.Torrent{Link: "dup-link", Name: "dup-again"}, model.NewBangumi())
+	t2 := NewAddTask(&model.Torrent{Link: "dup-link", Name: "dup-again"}, model.NewBangumi())
 	if !runner.Submit(t2) {
 		t.Fatal("Submit after previous task completed should succeed")
 	}
@@ -58,7 +58,7 @@ func TestMaxConcurrencyLimitsSingleHandlers(t *testing.T) {
 	var maxObserved atomic.Int32
 	var completed atomic.Int32
 
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		cur := inFlight.Add(1)
 		for {
 			prev := maxObserved.Load()
@@ -75,7 +75,7 @@ func TestMaxConcurrencyLimitsSingleHandlers(t *testing.T) {
 
 	const total = 6
 	for i := range total {
-		runner.Submit(model.NewRenameTask(
+		runner.Submit(NewRenameTask(
 			&model.Torrent{Link: fmt.Sprintf("rename-%d", i), Name: fmt.Sprintf("rename %d", i)},
 			model.NewBangumi(),
 		))
@@ -101,12 +101,12 @@ func TestDownloadSlotsLimitAndReleaseOnNextPhase(t *testing.T) {
 	var renamed atomic.Int32
 	allowFinish := make(chan struct{})
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		added.Add(1)
 		return PhaseResult{}
 	})
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
-		results := make(map[*model.Task]PhaseResult, len(tasks))
+	runner.RegisterBatch(PhaseDownloading, func(ctx context.Context, tasks []*Task) map[*Task]PhaseResult {
+		results := make(map[*Task]PhaseResult, len(tasks))
 		select {
 		case <-allowFinish:
 			for _, tk := range tasks {
@@ -119,7 +119,7 @@ func TestDownloadSlotsLimitAndReleaseOnNextPhase(t *testing.T) {
 		}
 		return results
 	})
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		renamed.Add(1)
 		return PhaseResult{}
 	})
@@ -127,7 +127,7 @@ func TestDownloadSlotsLimitAndReleaseOnNextPhase(t *testing.T) {
 
 	// 提交 3 个下载任务，但下载槽位只有 2 个
 	for i := range 3 {
-		runner.Submit(model.NewAddTask(
+		runner.Submit(NewAddTask(
 			&model.Torrent{Link: fmt.Sprintf("dl-%d", i), Name: fmt.Sprintf("dl %d", i)},
 			model.NewBangumi(),
 		))
@@ -142,7 +142,7 @@ func TestDownloadSlotsLimitAndReleaseOnNextPhase(t *testing.T) {
 	}
 
 	// 普通重命名任务不需要下载槽位，仍应正常完成
-	runner.Submit(model.NewRenameTask(
+	runner.Submit(NewRenameTask(
 		&model.Torrent{Link: "direct-rename", Name: "direct-rename"},
 		model.NewBangumi(),
 	))
@@ -163,21 +163,21 @@ func TestPollAfterRetriesPreserveRetryCountAndResetOnAdvance(t *testing.T) {
 	var retrySeenInRename atomic.Int32
 	done := make(chan struct{})
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		task.RetryCount++
 		if task.RetryCount < 3 {
 			return PhaseResult{PollAfter: 15 * time.Millisecond}
 		}
 		return PhaseResult{}
 	})
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		retrySeenInRename.Store(int32(task.RetryCount))
 		close(done)
 		return PhaseResult{}
 	})
 	startRunner(t, runner)
 
-	task := model.NewAddTask(&model.Torrent{Link: "retry-link", Name: "retry"}, model.NewBangumi())
+	task := NewAddTask(&model.Torrent{Link: "retry-link", Name: "retry"}, model.NewBangumi())
 	runner.Submit(task)
 
 	select {
@@ -198,22 +198,22 @@ func TestSingleHandlerErrTerminatesImmediately(t *testing.T) {
 	runner := New(2, 2)
 	var renameCalled atomic.Bool
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		return PhaseResult{Err: errors.New("auth failed")}
 	})
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		renameCalled.Store(true)
 		return PhaseResult{}
 	})
 	startRunner(t, runner)
 
-	task := model.NewAddTask(&model.Torrent{Link: "err-link", Name: "err"}, model.NewBangumi())
+	task := NewAddTask(&model.Torrent{Link: "err-link", Name: "err"}, model.NewBangumi())
 	runner.Submit(task)
 
 	waitUntil(t, time.Second, func() bool {
 		return activeCount(runner) == 0 && len(runner.downloadSem) == 0
 	})
-	if task.CurrentPhase != model.PhaseFailed {
+	if task.CurrentPhase != PhaseFailed {
 		t.Fatalf("task.CurrentPhase = %v, want PhaseFailed", task.CurrentPhase)
 	}
 	if task.ErrorMsg != "auth failed" {
@@ -231,10 +231,10 @@ func TestCancelReleasesDownloadSlotAndDoesNotCorruptResubmittedTask(t *testing.T
 	newStarted := make(chan struct{})
 	newRelease := make(chan struct{})
 
-	oldTask := model.NewAddTask(&model.Torrent{Link: "same-link", Name: "old"}, model.NewBangumi())
-	newTask := model.NewAddTask(&model.Torrent{Link: "same-link", Name: "new"}, model.NewBangumi())
+	oldTask := NewAddTask(&model.Torrent{Link: "same-link", Name: "old"}, model.NewBangumi())
+	newTask := NewAddTask(&model.Torrent{Link: "same-link", Name: "new"}, model.NewBangumi())
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		if task == oldTask {
 			close(oldStarted)
 			<-oldRelease
@@ -287,7 +287,7 @@ func TestCancelWhileSleepingReleasesDownloadSlotImmediately(t *testing.T) {
 	runner := New(2, 1)
 	entered := make(chan struct{})
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		select {
 		case <-entered:
 		default:
@@ -297,7 +297,7 @@ func TestCancelWhileSleepingReleasesDownloadSlotImmediately(t *testing.T) {
 	})
 	startRunner(t, runner)
 
-	runner.Submit(model.NewAddTask(&model.Torrent{Link: "sleep-link", Name: "sleep"}, model.NewBangumi()))
+	runner.Submit(NewAddTask(&model.Torrent{Link: "sleep-link", Name: "sleep"}, model.NewBangumi()))
 	select {
 	case <-entered:
 	case <-time.After(time.Second):
@@ -319,25 +319,25 @@ func TestBatchPhaseDebouncesAndAdvancesToNextPhase(t *testing.T) {
 
 	var batchCalls atomic.Int32
 	var renamed atomic.Int32
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		return PhaseResult{}
 	})
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
+	runner.RegisterBatch(PhaseDownloading, func(ctx context.Context, tasks []*Task) map[*Task]PhaseResult {
 		batchCalls.Add(1)
-		results := make(map[*model.Task]PhaseResult, len(tasks))
+		results := make(map[*Task]PhaseResult, len(tasks))
 		for _, tk := range tasks {
 			results[tk] = PhaseResult{}
 		}
 		return results
 	})
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		renamed.Add(1)
 		return PhaseResult{}
 	})
 	startRunner(t, runner)
 
 	for i := range 3 {
-		runner.Submit(model.NewAddTask(
+		runner.Submit(NewAddTask(
 			&model.Torrent{Link: fmt.Sprintf("torrent-%d", i), Name: fmt.Sprintf("torrent %d", i)},
 			model.NewBangumi(),
 		))
@@ -358,12 +358,12 @@ func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
 
 	var batchCalls atomic.Int32
 	var renamed atomic.Int32
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		return PhaseResult{}
 	})
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
+	runner.RegisterBatch(PhaseDownloading, func(ctx context.Context, tasks []*Task) map[*Task]PhaseResult {
 		call := batchCalls.Add(1)
-		results := make(map[*model.Task]PhaseResult, len(tasks))
+		results := make(map[*Task]PhaseResult, len(tasks))
 		for _, tk := range tasks {
 			if tk.Torrent.Link == "bad-torrent" {
 				results[tk] = PhaseResult{Err: errors.New("offline error")}
@@ -377,14 +377,14 @@ func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
 		}
 		return results
 	})
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		renamed.Add(1)
 		return PhaseResult{}
 	})
 	startRunner(t, runner)
 
-	badTask := model.NewAddTask(&model.Torrent{Link: "bad-torrent", Name: "bad"}, model.NewBangumi())
-	goodTask := model.NewAddTask(&model.Torrent{Link: "good-torrent", Name: "good"}, model.NewBangumi())
+	badTask := NewAddTask(&model.Torrent{Link: "bad-torrent", Name: "bad"}, model.NewBangumi())
+	goodTask := NewAddTask(&model.Torrent{Link: "good-torrent", Name: "good"}, model.NewBangumi())
 	runner.Submit(badTask)
 	runner.Submit(goodTask)
 
@@ -392,7 +392,7 @@ func TestBatchPhasePollAfterRetriesAndTerminatesOnErr(t *testing.T) {
 		return renamed.Load() == 1 && activeCount(runner) == 0 && len(runner.downloadSem) == 0
 	})
 
-	if badTask.CurrentPhase != model.PhaseFailed {
+	if badTask.CurrentPhase != PhaseFailed {
 		t.Fatalf("badTask.CurrentPhase = %v, want PhaseFailed", badTask.CurrentPhase)
 	}
 	if badTask.ErrorMsg != "offline error" {
@@ -412,14 +412,14 @@ func TestBatchPhaseReleasesExpiredDownloadSlot(t *testing.T) {
 	var finishAll atomic.Bool
 	var renamed atomic.Int32
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		if task.Torrent.Link == "second" {
 			addedSecond.Store(true)
 		}
 		return PhaseResult{}
 	})
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
-		results := make(map[*model.Task]PhaseResult, len(tasks))
+	runner.RegisterBatch(PhaseDownloading, func(ctx context.Context, tasks []*Task) map[*Task]PhaseResult {
+		results := make(map[*Task]PhaseResult, len(tasks))
 		for _, tk := range tasks {
 			if finishAll.Load() {
 				results[tk] = PhaseResult{}
@@ -429,14 +429,14 @@ func TestBatchPhaseReleasesExpiredDownloadSlot(t *testing.T) {
 		}
 		return results
 	})
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		renamed.Add(1)
 		return PhaseResult{}
 	})
 	startRunner(t, runner)
 
-	runner.Submit(model.NewAddTask(&model.Torrent{Link: "first", Name: "first"}, model.NewBangumi()))
-	runner.Submit(model.NewAddTask(&model.Torrent{Link: "second", Name: "second"}, model.NewBangumi()))
+	runner.Submit(NewAddTask(&model.Torrent{Link: "first", Name: "first"}, model.NewBangumi()))
+	runner.Submit(NewAddTask(&model.Torrent{Link: "second", Name: "second"}, model.NewBangumi()))
 
 	// 第一个任务槽位超时后应自动让位，第二个任务能够进入 PhaseAdding
 	waitUntil(t, 2*time.Second, func() bool {
@@ -457,13 +457,13 @@ func TestBatchPhaseCancelDuringHandlerDoesNotCorruptResubmittedTask(t *testing.T
 	started := make(chan struct{})
 	finish := make(chan struct{})
 	newChecked := make(chan struct{})
-	oldTask := model.NewAddTask(&model.Torrent{Link: "torrent", Name: "old"}, model.NewBangumi())
-	oldTask.CurrentPhase = model.PhaseDownloading
-	newTask := model.NewAddTask(&model.Torrent{Link: "torrent", Name: "new"}, model.NewBangumi())
-	newTask.CurrentPhase = model.PhaseDownloading
+	oldTask := NewAddTask(&model.Torrent{Link: "torrent", Name: "old"}, model.NewBangumi())
+	oldTask.CurrentPhase = PhaseDownloading
+	newTask := NewAddTask(&model.Torrent{Link: "torrent", Name: "new"}, model.NewBangumi())
+	newTask.CurrentPhase = PhaseDownloading
 
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
-		results := make(map[*model.Task]PhaseResult, len(tasks))
+	runner.RegisterBatch(PhaseDownloading, func(ctx context.Context, tasks []*Task) map[*Task]PhaseResult {
+		results := make(map[*Task]PhaseResult, len(tasks))
 		for _, tk := range tasks {
 			if tk == oldTask {
 				close(started)
@@ -515,7 +515,7 @@ func TestCancelParentContextStopsInFlightAndWaitingTasks(t *testing.T) {
 	inFlightCanceled := make(chan struct{})
 	waitingEntered := make(chan struct{})
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		if task.Torrent.Link == "inflight" {
 			close(inFlightStarted)
 			<-ctx.Done()
@@ -529,8 +529,8 @@ func TestCancelParentContextStopsInFlightAndWaitingTasks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	runner.Start(ctx)
 
-	inFlightTask := model.NewAddTask(&model.Torrent{Link: "inflight", Name: "inflight"}, model.NewBangumi())
-	waitingTask := model.NewAddTask(&model.Torrent{Link: "waiting", Name: "waiting"}, model.NewBangumi())
+	inFlightTask := NewAddTask(&model.Torrent{Link: "inflight", Name: "inflight"}, model.NewBangumi())
+	waitingTask := NewAddTask(&model.Torrent{Link: "waiting", Name: "waiting"}, model.NewBangumi())
 	runner.Submit(inFlightTask)
 	runner.Submit(waitingTask)
 
@@ -570,10 +570,10 @@ func TestCancelParentContextStopsInFlightAndWaitingTasks(t *testing.T) {
 	if len(runner.downloadSem) != 0 {
 		t.Fatalf("remaining download slots = %d, want 0", len(runner.downloadSem))
 	}
-	if inFlightTask.CurrentPhase == model.PhaseFailed {
+	if inFlightTask.CurrentPhase == PhaseFailed {
 		t.Fatal("canceled task should not be marked PhaseFailed")
 	}
-	if runner.Submit(model.NewAddTask(&model.Torrent{Link: "after-stop", Name: "after"}, model.NewBangumi())) {
+	if runner.Submit(NewAddTask(&model.Torrent{Link: "after-stop", Name: "after"}, model.NewBangumi())) {
 		t.Fatal("Submit after shutdown should return false")
 	}
 }
@@ -581,12 +581,12 @@ func TestCancelParentContextStopsInFlightAndWaitingTasks(t *testing.T) {
 func TestSubmitBeforeStartReturnsFalse(t *testing.T) {
 	runner := New(2, 2)
 	var ran atomic.Bool
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		ran.Store(true)
 		return PhaseResult{}
 	})
 
-	if runner.Submit(model.NewRenameTask(&model.Torrent{Link: "pre-submit", Name: "pre"}, model.NewBangumi())) {
+	if runner.Submit(NewRenameTask(&model.Torrent{Link: "pre-submit", Name: "pre"}, model.NewBangumi())) {
 		t.Fatal("Submit before Start should return false")
 	}
 	if activeCount(runner) != 0 {
@@ -608,19 +608,19 @@ func TestParentContextPropagatesToSingleAndBatchHandlers(t *testing.T) {
 	var singleVal, batchVal atomic.Value
 	done := make(chan struct{})
 
-	runner.Register(model.PhaseAdding, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseAdding, func(ctx context.Context, task *Task) PhaseResult {
 		singleVal.Store(ctx.Value(ctxKey{}))
 		return PhaseResult{}
 	})
-	runner.RegisterBatch(model.PhaseDownloading, func(ctx context.Context, tasks []*model.Task) map[*model.Task]PhaseResult {
+	runner.RegisterBatch(PhaseDownloading, func(ctx context.Context, tasks []*Task) map[*Task]PhaseResult {
 		batchVal.Store(ctx.Value(ctxKey{}))
-		res := make(map[*model.Task]PhaseResult, len(tasks))
+		res := make(map[*Task]PhaseResult, len(tasks))
 		for _, tk := range tasks {
 			res[tk] = PhaseResult{}
 		}
 		return res
 	})
-	runner.Register(model.PhaseRenaming, func(ctx context.Context, task *model.Task) PhaseResult {
+	runner.Register(PhaseRenaming, func(ctx context.Context, task *Task) PhaseResult {
 		close(done)
 		return PhaseResult{}
 	})
@@ -631,7 +631,7 @@ func TestParentContextPropagatesToSingleAndBatchHandlers(t *testing.T) {
 		runner.Wait()
 	})
 
-	if !runner.Submit(model.NewAddTask(&model.Torrent{Link: "ctx-prop", Name: "ctx-prop"}, model.NewBangumi())) {
+	if !runner.Submit(NewAddTask(&model.Torrent{Link: "ctx-prop", Name: "ctx-prop"}, model.NewBangumi())) {
 		t.Fatal("Submit after Start should succeed")
 	}
 	select {

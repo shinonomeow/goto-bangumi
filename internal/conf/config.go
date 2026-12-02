@@ -11,13 +11,11 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/ilyakaznacheev/cleanenv"
-
-	"goto-bangumi/internal/model"
 )
 
 var (
 	mu         sync.RWMutex
-	cfg        *model.Config
+	cfg        *Config
 	configDir  = "./config"
 	configFile = "config.toml"
 	configPath = filepath.Join(configDir, configFile)
@@ -29,7 +27,7 @@ func Init() error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	loaded := &model.Config{}
+	loaded := &Config{}
 	if err := cleanenv.ReadConfig(configPath, loaded); err != nil {
 		// 判断是否是文件不存在错误，如果是则创建一个空的配置文件
 		if !os.IsNotExist(err) {
@@ -55,7 +53,7 @@ func Init() error {
 }
 
 // Get returns a snapshot copy of the global config.
-func Get() *model.Config {
+func Get() *Config {
 	mu.RLock()
 	defer mu.RUnlock()
 
@@ -69,19 +67,19 @@ func Get() *model.Config {
 }
 
 // Update applies a mutation to the config and persists it.
-func Update(fn func(*model.Config)) error {
+func Update(fn func(*Config)) error {
 	mu.Lock()
 	defer mu.Unlock()
 
 	if cfg == nil {
-		cfg = &model.Config{}
+		cfg = &Config{}
 	}
 	fn(cfg)
 	return save(cfg)
 }
 
 // save marshals the config to TOML and writes it to the config file.
-func save(c *model.Config) error {
+func save(c *Config) error {
 	var buf bytes.Buffer
 	if err := toml.NewEncoder(&buf).Encode(c); err != nil {
 		return err

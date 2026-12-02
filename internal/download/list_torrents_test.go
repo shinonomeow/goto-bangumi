@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sync/atomic"
@@ -13,7 +14,7 @@ import (
 
 	clouddrive "goto-bangumi/gen"
 	"goto-bangumi/internal/apperrors"
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/network"
 )
 
@@ -26,7 +27,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 func newTestQBDownloader(t *testing.T, token string, fn roundTripFunc) *QBittorrentDownloader {
 	t.Helper()
 	dl := NewQBittorrentDownloader()
-	if err := dl.Init(&model.DownloaderConfig{
+	if err := dl.Init(&conf.DownloaderConfig{
 		Type:  "qbittorrent",
 		Host:  "http://qb.local:8080",
 		Token: token,
@@ -55,7 +56,7 @@ func TestQBittorrentDownloader_ListTorrents(t *testing.T) {
 		gotCategory = r.URL.Query().Get("category")
 		gotAuth = r.Header.Get("Authorization")
 
-		resp := []model.QBTorrentInfo{
+		resp := []qbTorrentInfo{
 			{
 				Hash:         "AABBCCDD11223344556677889900AABBCCDD1122",
 				InfoHashV1:   "111122223333444455556666777788889999AAAA",
@@ -135,22 +136,22 @@ func TestQBittorrentDownloader_ListTorrents(t *testing.T) {
 	if items[0].InfoHashV2 != "aabbccdd11223344556677889900aabbccdd11223344556677889900aabbccdd" {
 		t.Errorf("items[0].InfoHashV2 = %q", items[0].InfoHashV2)
 	}
-	if items[0].Status != model.DownloadStatusDownloading || items[0].ETA != 120 {
+	if items[0].Status != DownloadStatusDownloading || items[0].ETA != 120 {
 		t.Errorf("items[0] = %+v, want downloading/eta=120", items[0])
 	}
 
 	// 2. 已完成
-	if items[1].Status != model.DownloadStatusCompleted {
+	if items[1].Status != DownloadStatusCompleted {
 		t.Errorf("items[1] = %+v, want completed", items[1])
 	}
 
 	// 3. error 状态
-	if items[2].Status != model.DownloadStatusError {
+	if items[2].Status != DownloadStatusError {
 		t.Errorf("items[2].Status = %d, want DownloadStatusError", items[2].Status)
 	}
 
 	// 4. missingFiles 即使曾完成也优先标为错误
-	if items[3].Status != model.DownloadStatusError {
+	if items[3].Status != DownloadStatusError {
 		t.Errorf("items[3].Status = %d, want DownloadStatusError", items[3].Status)
 	}
 }
@@ -169,8 +170,56 @@ func TestQBittorrentDownloader_ListTorrentsUnauthorized(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for HTTP 401")
 	}
-	if apperrors.IsNetworkError(err) {
-		t.Errorf("401 should not be classified as NetworkError: %v", err)
+	if !errors.Is(err, apperrors.ErrConfig) || apperrors.IsRetryable(err) {
+		t.Errorf("401 should be ErrConfig and not retryable: %v", err)
+	}
+}
+
+func TestQBittorrentDownloader_CheckErrorKind(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		config    bool
+		retryable bool
+	}{
+		{"404地址配错视为配置问题", http.StatusNotFound, true, false},
+		{"403token无效视为配置问题", http.StatusForbidden, true, false},
+		{"502暂时不可用可重试", http.StatusBadGateway, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dl := newTestQBDownloader(t, "token", func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tt.status,
+					Status:     http.StatusText(tt.status),
+					Header:     make(http.Header),
+					Body:       io.NopCloser(bytes.NewReader(nil)),
+				}, nil
+			})
+
+			err := dl.Check(context.Background())
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if got := errors.Is(err, apperrors.ErrConfig); got != tt.config {
+				t.Errorf("errors.Is(err, ErrConfig) = %v, want %v (err=%v)", got, tt.config, err)
+			}
+			if got := apperrors.IsRetryable(err); got != tt.retryable {
+				t.Errorf("IsRetryable = %v, want %v (err=%v)", got, tt.retryable, err)
+			}
+		})
+	}
+}
+
+func TestQBittorrentDownloader_CheckEmptyToken(t *testing.T) {
+	dl := newTestQBDownloader(t, "", func(r *http.Request) (*http.Response, error) {
+		t.Fatal("should not send request when token is empty")
+		return nil, nil
+	})
+
+	err := dl.Check(context.Background())
+	if !errors.Is(err, apperrors.ErrConfig) {
+		t.Fatalf("err = %v, want ErrConfig", err)
 	}
 }
 
@@ -305,7 +354,7 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 	if items[0].Hash != "aaaa1111bbbb2222cccc3333dddd4444eeee5555" {
 		t.Errorf("items[0].Hash = %q", items[0].Hash)
 	}
-	if items[0].Status != model.DownloadStatusDownloading || items[0].ETA != -1 {
+	if items[0].Status != DownloadStatusDownloading || items[0].ETA != -1 {
 		t.Errorf("items[0] = %+v, want downloading/eta=-1", items[0])
 	}
 	if items[0].SavePath != "/115open/Bangumi" {
@@ -313,7 +362,7 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 	}
 
 	// 2. OFFLINE_FINISHED -> 完成且命中 taskFolders
-	if items[1].Status != model.DownloadStatusCompleted || items[1].ETA != 0 {
+	if items[1].Status != DownloadStatusCompleted || items[1].ETA != 0 {
 		t.Errorf("items[1] = %+v, want completed", items[1])
 	}
 	if items[1].SavePath != "/115open/Bangumi/TestAnime/Season 1" {
@@ -321,7 +370,7 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 	}
 
 	// 3. OFFLINE_ERROR -> DownloadStatusError
-	if items[2].Status != model.DownloadStatusError {
+	if items[2].Status != DownloadStatusError {
 		t.Errorf("items[2].Status = %d, want DownloadStatusError", items[2].Status)
 	}
 

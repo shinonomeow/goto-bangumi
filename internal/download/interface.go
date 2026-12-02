@@ -5,8 +5,29 @@ import (
 	"log/slog"
 	"strings"
 
-	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/conf"
 )
+
+// TorrentDownloadStatus 下载器中单个种子的实时状态
+type TorrentDownloadStatus int
+
+const (
+	DownloadStatusUnknown     TorrentDownloadStatus = iota // 未知状态
+	DownloadStatusDownloading                              // 下载中 / 排队 / 校验等未完成态
+	DownloadStatusCompleted                                // 下载完成
+	DownloadStatusError                                    // 下载异常 / 失败
+)
+
+// TorrentDownloadInfo 种子下载信息（各下载器 ListTorrents 返回的统一结构）
+type TorrentDownloadInfo struct {
+	Hash       string                `json:"hash"`
+	InfoHashV1 string                `json:"infohash_v1"` // 可选：BitTorrent v1 hash（qBittorrent 提供）
+	InfoHashV2 string                `json:"infohash_v2"` // 可选：BitTorrent v2 hash（qBittorrent 提供）
+	Name       string                `json:"name"`
+	SavePath   string                `json:"save_path"`
+	Status     TorrentDownloadStatus `json:"status"`
+	ETA        int                   `json:"eta"`
+}
 
 // BaseDownloader 定义下载器的基础接口
 // 主要实现以下功能:
@@ -17,7 +38,7 @@ import (
 // 5. check, 启动时检查连通性和 token, 并刷新下载器信息
 type BaseDownloader interface {
 	// Init 初始化下载器
-	Init(config *model.DownloaderConfig) error
+	Init(config *conf.DownloaderConfig) error
 
 	// Check 启动时调用一次, 检查主机连通性和 API token, 并刷新下载器信息
 	Check(ctx context.Context) error
@@ -26,7 +47,7 @@ type BaseDownloader interface {
 	GetTorrentFiles(ctx context.Context, hash string) ([]string, error)
 
 	// ListTorrents 批量获取下载器中的种子状态列表（下载器只提供列表，不做按 hash 检查）
-	ListTorrents(ctx context.Context) ([]*model.TorrentDownloadInfo, error)
+	ListTorrents(ctx context.Context) ([]*TorrentDownloadInfo, error)
 
 	// Rename 重命名种子文件
 	Rename(ctx context.Context, torrentHash, oldPath, newPath string) error
@@ -35,7 +56,7 @@ type BaseDownloader interface {
 	Move(ctx context.Context, hashes []string, newLocation string) error
 
 	// Add 添加种子，返回主 info hash（统一小写）
-	Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) (string, error)
+	Add(ctx context.Context, torrentInfo *TorrentInfo, savePath string) (string, error)
 
 	// Delete 删除种子
 	Delete(ctx context.Context, hashes []string) error
@@ -61,7 +82,7 @@ func NewDownloader(downloaderType string) BaseDownloader {
 // extractHash 从 TorrentInfo 提取主 info hash（统一小写）：
 // 优先使用 40 位 v1 hash（qBittorrent 与 CloudDrive2/115open 均默认以 v1 为主），
 // 仅当为纯 v2 种子时截取 v2 hash 前 40 位。
-func extractHash(info *model.TorrentInfo) string {
+func extractHash(info *TorrentInfo) string {
 	if info.InfoHashV1 != "" {
 		return strings.ToLower(info.InfoHashV1)
 	}

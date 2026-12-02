@@ -1,4 +1,4 @@
-package model
+package parser
 
 // ShowInfo represents a TV show search result from TMDB
 type ShowInfo struct {
@@ -59,7 +59,7 @@ type ProductionCompany struct {
 
 // SeasonTmdb represents a TV show season
 type SeasonTmdb struct {
-	AirDate      string `json:"air_date"`
+	AirDate      string  `json:"air_date"`
 	EpisodeCount int     `json:"episode_count"`
 	ID           int     `json:"id"`
 	Name         string  `json:"name"`
@@ -71,36 +71,34 @@ type SeasonTmdb struct {
 
 // TVShow represents detailed TV show information from TMDB
 type TVShow struct {
-	Adult               bool                         `json:"adult"`
-	BackdropPath        string                       `json:"backdrop_path"`
-	CreatedBy           []any                `json:"created_by"`
-	EpisodeRunTime      []int                        `json:"episode_run_time"`
-	FirstAirDate        string                       `json:"first_air_date"`
-	Genres              []Genre                      `json:"genres"`
-	Homepage            string                       `json:"homepage"`
-	ID                  int                          `json:"id"`
-	InProduction        bool                         `json:"in_production"`
-	Languages           []string                     `json:"languages"`
-	LastAirDate         string                       `json:"last_air_date"`
-	LastEpisodeToAir    any                  `json:"last_episode_to_air"` // Can be string or object
-	Name                string                       `json:"name"`
-	Networks            []Network                    `json:"networks"`
-	NumberOfEpisodes    int                          `json:"number_of_episodes"`
-	NumberOfSeasons     int                          `json:"number_of_seasons"`
-	OriginCountry       []string                     `json:"origin_country"`
-	OriginalLanguage    string                       `json:"original_language"`
-	OriginalName        string                       `json:"original_name"`
-	Overview            string                       `json:"overview"`
-	Popularity          float64                      `json:"popularity"`
-	PosterPath          string                       `json:"poster_path"`
-	ProductionCompanies []ProductionCompany          `json:"production_companies"`
-	ProductionCountries []map[string]string          `json:"production_countries"`
-	Seasons             []SeasonTmdb                     `json:"seasons"`
-	NextEpisodeToAir    any                  `json:"next_episode_to_air"` // Can be string or null
-	VoteAverage         float64                      `json:"vote_average"`
+	Adult               bool                `json:"adult"`
+	BackdropPath        string              `json:"backdrop_path"`
+	CreatedBy           []any               `json:"created_by"`
+	EpisodeRunTime      []int               `json:"episode_run_time"`
+	FirstAirDate        string              `json:"first_air_date"`
+	Genres              []Genre             `json:"genres"`
+	Homepage            string              `json:"homepage"`
+	ID                  int                 `json:"id"`
+	InProduction        bool                `json:"in_production"`
+	Languages           []string            `json:"languages"`
+	LastAirDate         string              `json:"last_air_date"`
+	LastEpisodeToAir    any                 `json:"last_episode_to_air"` // Can be string or object
+	Name                string              `json:"name"`
+	Networks            []Network           `json:"networks"`
+	NumberOfEpisodes    int                 `json:"number_of_episodes"`
+	NumberOfSeasons     int                 `json:"number_of_seasons"`
+	OriginCountry       []string            `json:"origin_country"`
+	OriginalLanguage    string              `json:"original_language"`
+	OriginalName        string              `json:"original_name"`
+	Overview            string              `json:"overview"`
+	Popularity          float64             `json:"popularity"`
+	PosterPath          string              `json:"poster_path"`
+	ProductionCompanies []ProductionCompany `json:"production_companies"`
+	ProductionCountries []map[string]string `json:"production_countries"`
+	Seasons             []SeasonTmdb        `json:"seasons"`
+	NextEpisodeToAir    any                 `json:"next_episode_to_air"` // Can be string or null
+	VoteAverage         float64             `json:"vote_average"`
 }
-
-
 
 // SearchResult represents the search result from TMDB API
 type SearchResult struct {

@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"goto-bangumi/internal/apperrors"
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/download"
-	"goto-bangumi/internal/model"
 )
 
 func newTestDB(t *testing.T) *database.DB {
@@ -25,12 +25,12 @@ func newTestDB(t *testing.T) *database.DB {
 	return db
 }
 
-func validTestConfig() *model.Config {
-	return &model.Config{
-		Program: model.ProgramConfig{
+func validTestConfig() *conf.Config {
+	return &conf.Config{
+		Program: conf.ProgramConfig{
 			RssTime: 3600,
 		},
-		Downloader: model.DownloaderConfig{
+		Downloader: conf.DownloaderConfig{
 			Type:     "mock",
 			SavePath: "/downloads",
 		},
@@ -44,7 +44,7 @@ func TestProgramReloadAndGracefulStop(t *testing.T) {
 	currentCfg := validTestConfig()
 
 	p := NewProgram(db)
-	p.loadConfig = func() *model.Config {
+	p.loadConfig = func() *conf.Config {
 		cfgMu.Lock()
 		defer cfgMu.Unlock()
 		cp := *currentCfg
@@ -67,7 +67,7 @@ func TestProgramReloadAndGracefulStop(t *testing.T) {
 
 	// 2. 非法配置重载返回错误，但 Program 仍保持运行，可再次重载恢复
 	cfgMu.Lock()
-	currentCfg.Proxy = model.ProxyConfig{
+	currentCfg.Proxy = conf.ProxyConfig{
 		Enable: true,
 		Type:   "invalid-scheme",
 		Host:   "127.0.0.1",
@@ -184,7 +184,7 @@ func TestProgramStartupCheck_StopsOnAuthError(t *testing.T) {
 	p.loadConfig = validTestConfig
 	p.checkRetryInitial = 10 * time.Millisecond
 	p.checkRetryMax = 20 * time.Millisecond
-	p.initDownloader = func(cfg *model.DownloaderConfig) (*download.DownloadClient, error) {
+	p.initDownloader = func(cfg *conf.DownloaderConfig) (*download.DownloadClient, error) {
 		mock := download.NewMockDownloader()
 		_ = mock.Init(cfg)
 		return &download.DownloadClient{
@@ -200,7 +200,7 @@ func TestProgramStartupCheck_StopsOnAuthError(t *testing.T) {
 						}
 					}
 					if authFailed.Load() {
-						return errors.New("[qBittorrent] API key 无效，请检查 token 配置")
+						return apperrors.Mark(errors.New("[qBittorrent] API key 无效，请检查 token 配置"), apperrors.ErrConfig)
 					}
 					return nil
 				},
@@ -220,7 +220,7 @@ func TestProgramStartupCheck_StopsOnAuthError(t *testing.T) {
 		t.Fatal("initial Check was not called")
 	}
 
-	// 鉴权失败（非网络错误）不应自动重试，应停留在暂停态等待配置修复
+	// 鉴权失败（ErrConfig，不可重试）不应自动重试，应停留在暂停态等待配置修复
 	time.Sleep(60 * time.Millisecond)
 	if got := checks.Load(); got != 1 {
 		t.Fatalf("checks = %d, want 1 (should not retry on auth error)", got)
@@ -244,7 +244,7 @@ func TestProgramStartupCheck_StopsOnAuthError(t *testing.T) {
 	}
 }
 
-func TestProgramStartupCheck_RetriesOnNetworkError(t *testing.T) {
+func TestProgramStartupCheck_RetriesOnTransientError(t *testing.T) {
 	db := newTestDB(t)
 
 	var checks atomic.Int32
@@ -252,7 +252,7 @@ func TestProgramStartupCheck_RetriesOnNetworkError(t *testing.T) {
 	p.loadConfig = validTestConfig
 	p.checkRetryInitial = 10 * time.Millisecond
 	p.checkRetryMax = 20 * time.Millisecond
-	p.initDownloader = func(cfg *model.DownloaderConfig) (*download.DownloadClient, error) {
+	p.initDownloader = func(cfg *conf.DownloaderConfig) (*download.DownloadClient, error) {
 		mock := download.NewMockDownloader()
 		_ = mock.Init(cfg)
 		return &download.DownloadClient{
@@ -261,7 +261,7 @@ func TestProgramStartupCheck_RetriesOnNetworkError(t *testing.T) {
 				BaseDownloader: mock,
 				checkFn: func(context.Context) error {
 					if checks.Add(1) <= 2 {
-						return &apperrors.NetworkError{Err: errors.New("connection refused")}
+						return apperrors.Mark(errors.New("connection refused"), apperrors.ErrTransient)
 					}
 					return nil
 				},
@@ -302,7 +302,7 @@ func TestProgramStartupCheck_NetworkRetryStopsOnStopCmd(t *testing.T) {
 	p.loadConfig = validTestConfig
 	p.checkRetryInitial = 50 * time.Millisecond
 	p.checkRetryMax = 100 * time.Millisecond
-	p.initDownloader = func(cfg *model.DownloaderConfig) (*download.DownloadClient, error) {
+	p.initDownloader = func(cfg *conf.DownloaderConfig) (*download.DownloadClient, error) {
 		mock := download.NewMockDownloader()
 		_ = mock.Init(cfg)
 		return &download.DownloadClient{
@@ -316,7 +316,7 @@ func TestProgramStartupCheck_NetworkRetryStopsOnStopCmd(t *testing.T) {
 						default:
 						}
 					}
-					return &apperrors.NetworkError{Err: errors.New("dial tcp: connection refused")}
+					return apperrors.Mark(errors.New("dial tcp: connection refused"), apperrors.ErrTransient)
 				},
 			},
 		}, nil

@@ -11,7 +11,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
 )
@@ -96,7 +95,7 @@ func (p *MikanParser) Parse(ctx context.Context, homepage string) (*model.MikanI
 	client := network.Default()
 	content, err := client.Get(ctx, homepage)
 	if err != nil {
-		// network 层已经返回 NetworkError，直接传递
+		// network 层已按 HTTP 语义打好 Kind 标签（404 未收录为 ErrNotFound，网络问题为 ErrTransient），直接传递
 		return nil, err
 	}
 	// parse mikan html content
@@ -127,11 +126,11 @@ func (p *MikanParser) parseHTML(content []byte, pageURL string) (*model.MikanIte
 	rssLink := p.findRSSLink(content)
 	// 没有这个 link , 说明还没有更新
 	if len(rssLink) == 0 {
-		return nil, &apperrors.ParseError{Err: fmt.Errorf("RSS link not found")}
+		return nil, fmt.Errorf("RSS link not found")
 	}
 	id, err := p.extractMikanID(rssLink)
 	if err != nil {
-		return nil, &apperrors.ParseError{Err: fmt.Errorf("failed to extract Mikan ID: %w", err)}
+		return nil, fmt.Errorf("failed to extract Mikan ID: %w", err)
 	}
 	info.ID = id
 
@@ -184,13 +183,13 @@ func (p *MikanParser) extractMikanID(rssURL []byte) (int, error) {
 	// 示例: /RSS/Bangumi?bangumiId=3060&subgroupid=583
 	raw, _, _ := bytes.Cut(bytes.TrimPrefix(rssURL, rssLinkPrefix), []byte("&"))
 	if len(raw) == 0 {
-		return 0, &apperrors.ParseError{Err: fmt.Errorf("bangumiId not found in URL")}
+		return 0, fmt.Errorf("bangumiId not found in URL")
 	}
 
 	// 转换为整数返回
 	id, err := strconv.Atoi(string(raw))
 	if err != nil {
-		return 0, &apperrors.ParseError{Err: fmt.Errorf("invalid bangumiId: %w", err)}
+		return 0, fmt.Errorf("invalid bangumiId: %w", err)
 	}
 	return id, nil
 }
@@ -200,15 +199,15 @@ func (p *MikanParser) extractPosterLink(content []byte, pageURL string) (string,
 	// 查找 <div class="bangumi-poster..." style="background-image: url('...')">
 	_, rest, ok := bytes.Cut(content, bangumiPosterMarker)
 	if !ok {
-		return "", &apperrors.ParseError{Err: fmt.Errorf("bangumi-poster div not found")}
+		return "", fmt.Errorf("bangumi-poster div not found")
 	}
 	_, rest, ok = bytes.Cut(rest, posterURLPrefix)
 	if !ok {
-		return "", &apperrors.ParseError{Err: fmt.Errorf("poster URL not found in style")}
+		return "", fmt.Errorf("poster URL not found in style")
 	}
 	raw, _, ok := bytes.Cut(rest, []byte("'"))
 	if !ok || len(raw) == 0 {
-		return "", &apperrors.ParseError{Err: fmt.Errorf("poster URL not found in style")}
+		return "", fmt.Errorf("poster URL not found in style")
 	}
 	raw, _, _ = bytes.Cut(raw, []byte("?"))
 	posterLink := string(raw)
@@ -216,7 +215,7 @@ func (p *MikanParser) extractPosterLink(content []byte, pageURL string) (string,
 	// 解析根域名
 	u, err := url.Parse(pageURL)
 	if err != nil {
-		return posterLink, &apperrors.ParseError{Err: fmt.Errorf("failed to parse page URL: %w", err)}
+		return posterLink, fmt.Errorf("failed to parse page URL: %w", err)
 	}
 	// 拼接完整 URL
 	if strings.HasPrefix(posterLink, "/") {

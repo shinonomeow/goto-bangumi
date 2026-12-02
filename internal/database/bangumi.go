@@ -3,9 +3,11 @@ package database
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 
 	"gorm.io/gorm"
@@ -46,7 +48,7 @@ func (b *BangumiDB) Create(bangumi *model.Bangumi) error {
 		Preload("EpisodeMetadata").
 		Where("mikan_id = ?", mikanID).
 		Or("tmdb_id = ?", tmdbID).First(&oldBangumi).Error
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, apperrors.ErrNotFound) {
 		slog.Info("[database] 查找番剧时出错", "错误", err)
 		return err
 	}
@@ -196,7 +198,7 @@ func (b *BangumiDB) Enable(ctx context.Context, id uint) error {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return ErrNotFound
+		return apperrors.New(apperrors.ErrNotFound, fmt.Sprintf("bangumi %d not found", id))
 	}
 	return nil
 }

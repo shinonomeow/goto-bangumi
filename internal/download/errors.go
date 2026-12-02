@@ -3,7 +3,6 @@ package download
 import (
 	"context"
 	"fmt"
-	"net/http"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -11,38 +10,30 @@ import (
 	"goto-bangumi/internal/apperrors"
 )
 
-// 下载器错误分类约定:
-//   - 请求没能送达/完成(连接失败、超时、响应体读取中断、gRPC Unavailable)返回 NetworkError, 调用方可稍后重试
-//   - 其他错误(状态码异常、解析错误、gRPC 的 InvalidArgument/Unauthenticated 等)返回普通 error, 重试没有意义
-//   - ctx 已取消时原样返回, 不是网络问题
+// 下载器错误分类约定（各下载器实现统一遵守，消费方只用 errors.Is 判断 Kind）:
+//   - 网络或服务暂时不可用: apperrors.ErrTransient，调用方可有限次重试
+//   - token 为空/无效、无权限、SavePath 不存在/不是目录/只读等需要用户修正的问题: apperrors.ErrConfig
+//   - 种子、离线任务或落盘文件不存在: apperrors.ErrNotFound
+//   - 其他错误（重命名目标已存在、参数非法、响应解析失败等）: 普通 error，重试没有意义
+//   - ctx 已取消时原样返回 ctx.Err()，不打任何标签
+//
+// HTTP 下载器（qBittorrent）直接透传 network.Client 按 HTTP 通用语义打好的标签；
+// gRPC 下载器（CloudDrive2）通过 classifyGRPC 集中映射。
 
-// classifyQBError 将 network.Client 返回的错误映射为 qBittorrent 下载器错误分类:
-//   - 状态码为 0 或 2xx（传输失败、2xx 读取中断、ctx 取消、JSON 解析错误）原样保留
-//   - 401/403 返回明确的鉴权失败普通错误
-//   - 其他非 2xx 状态码返回普通错误（不再作为 NetworkError 重试）
-func classifyQBError(op string, err error) error {
-	if err == nil {
-		return nil
+// classifyGRPC 将 gRPC 调用失败的错误映射为 Kind；op 用于补充上下文。
+func classifyGRPC(ctx context.Context, op string, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
-	code := apperrors.GetStatusCode(err)
-	if code == 0 || (code >= http.StatusOK && code < http.StatusMultipleChoices) {
-		return err
-	}
-	switch code {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("[qBittorrent] API key 无效，请检查 token 配置（需要 qBittorrent 5.2.0+）")
+	wrapped := fmt.Errorf("%s: %w", op, err)
+	switch status.Code(err) {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted, codes.Aborted:
+		return apperrors.Mark(wrapped, apperrors.ErrTransient)
+	case codes.Unauthenticated, codes.PermissionDenied:
+		return apperrors.Mark(wrapped, apperrors.ErrConfig)
+	case codes.NotFound:
+		return apperrors.Mark(wrapped, apperrors.ErrNotFound)
 	default:
-		return fmt.Errorf("[qBittorrent] %s失败：状态码 %d", op, code)
+		return wrapped
 	}
-}
-
-// rpcError 包装 gRPC 调用失败的错误, 只有 Unavailable 和 DeadlineExceeded 视为网络错误
-func rpcError(ctx context.Context, op string, err error) error {
-	if ctx.Err() == nil {
-		switch status.Code(err) {
-		case codes.Unavailable, codes.DeadlineExceeded:
-			return &apperrors.NetworkError{Err: fmt.Errorf("%s: %w", op, err)}
-		}
-	}
-	return fmt.Errorf("%s: %w", op, err)
 }

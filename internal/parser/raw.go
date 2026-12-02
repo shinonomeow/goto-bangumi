@@ -3,16 +3,17 @@ package parser
 import (
 	"strings"
 
+	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/model"
 )
 
-var ParserConfig *model.RssParserConfig
+var ParserConfig *conf.RssParserConfig
 
 func init() {
-	ParserConfig = &model.RssParserConfig{}
+	ParserConfig = &conf.RssParserConfig{}
 }
 
-func Init(config *model.RssParserConfig) {
+func Init(config *conf.RssParserConfig) {
 	if config != nil {
 		ParserConfig = config
 		InitTmdb(config.TmdbAPIKey)

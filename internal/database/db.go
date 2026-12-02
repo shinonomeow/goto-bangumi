@@ -3,10 +3,12 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
 
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 
 	"github.com/glebarez/sqlite"
@@ -14,8 +16,19 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// ErrNotFound 表示查询记录不存在，上层应使用该错误判断而非直接依赖 gorm。
-var ErrNotFound = gorm.ErrRecordNotFound
+// 查询记录不存在时统一返回带 apperrors.ErrNotFound 标签的错误，
+// 上层应使用 errors.Is(err, apperrors.ErrNotFound) 判断而非直接依赖 gorm。
+// 转换由 registerErrorCallbacks 在 gorm 查询回调中集中完成，各查询方法无需逐个处理。
+
+// registerErrorCallbacks 注册 gorm 回调，把 gorm.ErrRecordNotFound 标记为 apperrors.ErrNotFound。
+// 原始 gorm 错误保留在链中，gorm 内部（如 FirstOrCreate）对 ErrRecordNotFound 的判断不受影响。
+func registerErrorCallbacks(gormDB *gorm.DB) error {
+	return gormDB.Callback().Query().After("gorm:query").Register("apperrors:not_found", func(tx *gorm.DB) {
+		if errors.Is(tx.Error, gorm.ErrRecordNotFound) && !errors.Is(tx.Error, apperrors.ErrNotFound) {
+			tx.Error = apperrors.Mark(tx.Error, apperrors.ErrNotFound)
+		}
+	})
+}
 
 // DB 数据库连接包装，按领域暴露子操作对象。
 type DB struct {
@@ -47,6 +60,9 @@ func NewDB(dsn *string) (*DB, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if err := registerErrorCallbacks(gormDB); err != nil {
+		return nil, fmt.Errorf("register gorm callbacks: %w", err)
 	}
 
 	slog.Info("数据库连接成功", slog.String("path", path))

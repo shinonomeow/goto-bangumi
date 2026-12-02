@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"sync"
 	"time"
 )
 
@@ -16,17 +15,6 @@ const (
 	PhaseCompleted                    // 完成
 	PhaseFailed                       // 失败
 	PhaseEnd                          // 任务完成标志
-)
-
-type TaskState int
-
-const (
-	TaskStateCreated   TaskState = iota // 已创建，尚未执行
-	TaskStateReady                      // 当前可以执行，等待 scheduler 调度
-	TaskStateWaiting                    // 等待 PollAfter 到期
-	TaskStateQueued                     // 已被 scheduler 选中，等待 worker 开始
-	TaskStateRunning                    // worker 正在执行 handler
-	TaskStateCompleted                  // 已结束，不再调度
 )
 
 func (p TaskPhase) String() string {
@@ -53,22 +41,17 @@ func (p TaskPhase) IsTerminal() bool {
 	return p == PhaseEnd
 }
 
-// Task 下载任务
+// Task 下载任务。
+// 任务由所属协程串行推进（进入批量阶段时交由对应 batcher 单协程独占读写），无需额外锁保护。
 type Task struct {
-	sync.Mutex
-
 	CurrentPhase TaskPhase
-	State        TaskState
 
-	RetryCount int             // 当前阶段的可重试错误次数，由 handler 维护，advance 时重置
-	Ctx        context.Context // 当前阶段的上下文（如果有）
-	CancelFunc func()          // 取消当前阶段的上下文（如果有）
+	RetryCount int             // 当前阶段的可重试错误次数，由 handler 维护，阶段推进时重置
+	Ctx        context.Context // 任务上下文（只读，供批量 handler 检查单任务是否取消）
 
 	// 业务数据
-	StartTime time.Time // 开始下载时间（用于超时判断）
-	NextPoll  time.Time // Waiting 状态的预计唤醒时间
-	EndTime   time.Time // 结束时间（成功或失败）
-	ErrorMsg  string
+	StartTime time.Time // 进入执行的时间（用于下载超时判断）
+	ErrorMsg  string    // 不可重试失败时的错误信息
 
 	// 关联对象（内存引用）
 	Torrent *Torrent
@@ -79,7 +62,6 @@ type Task struct {
 func NewAddTask(torrent *Torrent, bangumi *Bangumi) *Task {
 	return &Task{
 		CurrentPhase: PhaseAdding,
-		State:        TaskStateCreated,
 		Torrent:      torrent,
 		Bangumi:      bangumi,
 	}

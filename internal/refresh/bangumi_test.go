@@ -203,14 +203,10 @@ func TestRefreshRSS(t *testing.T) {
 		return taskrunner.PhaseResult{}
 	})
 	runCtx, cancelRunner := context.WithCancel(ctx)
-	runnerDone := make(chan struct{})
-	go func() {
-		defer close(runnerDone)
-		runner.Run(runCtx)
-	}()
+	runner.Start(runCtx)
 	defer func() {
 		cancelRunner()
-		<-runnerDone
+		runner.Wait()
 	}()
 
 	r.RefreshRSS(ctx, rssURL, runner)

@@ -274,8 +274,11 @@ func (p *Program) Run(ctx context.Context) error {
 			continue
 		}
 
-		p.setActiveRuntime(rt)
 		runCtx, cancel := context.WithCancel(ctx)
+		// 先同步启动 TaskRunner（直接绑定 runCtx），确保对外开放 API 与启动定时调度器时执行器已就绪
+		rt.runner.Start(runCtx)
+		p.setActiveRuntime(rt)
+
 		done := make(chan error, 1)
 		go func() {
 			done <- rt.run(runCtx)
@@ -485,17 +488,18 @@ func (p *Program) buildRuntime(cfg *model.Config) (*runtime, error) {
 	}, nil
 }
 
-// run 启动单代后台协程并等待其安全退出（超时返回错误）。
-// 调用前已由 Program.Run 完成下载器初始化与连通性检查，运行期间不再重复初始化下载器。
+// run 启动定时调度器并等待其与已启动的 TaskRunner 全部安全退出（超时返回错误）。
+// 调用前已由 Program.Run 完成下载器连通性检查并同步启动 TaskRunner。
 func (rt *runtime) run(ctx context.Context) error {
 	var wg sync.WaitGroup
 
-	// 运行任务执行器与定时调度器
-	wg.Go(func() {
-		rt.runner.Run(ctx)
-	})
+	// 定时调度器在 TaskRunner 就绪后启动；ctx 取消后同步等待调度器与 TaskRunner 全部协程安全退出
 	wg.Go(func() {
 		rt.scheduler.Run(ctx)
+	})
+	wg.Go(func() {
+		<-ctx.Done()
+		rt.runner.Wait()
 	})
 
 	done := make(chan struct{})

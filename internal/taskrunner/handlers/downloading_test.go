@@ -144,10 +144,9 @@ func TestDownloadingHandler_MatchesByV1V2AndInstantComplete(t *testing.T) {
 	stub := &stubListDownloader{
 		items: []*download.TorrentDownloadInfo{
 			{
-				// 模拟 qBittorrent libtorrent 2.x hybrid 种子：主 hash 为截断 v2，同时带 v1/v2
+				// 模拟 qBittorrent libtorrent 2.x hybrid 种子：主 hash 为截断 v2，同时带 v1
 				Hash:       "v2canonical11112222333344445555666677778",
 				InfoHashV1: "v1hash0000111122223333444455556666777788",
-				InfoHashV2: "v2canonical111122223333444455556666777789999aaaabbbbccccddddeeee",
 				Status:     download.DownloadStatusDownloading,
 				ETA:        120,
 			},

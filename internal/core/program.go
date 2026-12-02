@@ -114,7 +114,7 @@ func (p *Program) sendCmd(ctx context.Context, kind cmdKind) error {
 	select {
 	case p.cmdCh <- programCmd{kind: kind, reply: reply}:
 	case <-p.stopped:
-		return apperrors.New(apperrors.ErrUnavailable, "[program] 程序已停止，无法执行操作")
+		return errors.New("[program] 程序已停止，无法执行操作")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -123,7 +123,7 @@ func (p *Program) sendCmd(ctx context.Context, kind cmdKind) error {
 	case err := <-reply:
 		return err
 	case <-p.stopped:
-		return apperrors.New(apperrors.ErrUnavailable, "[program] 程序已停止，操作中止")
+		return errors.New("[program] 程序已停止，操作中止")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -146,7 +146,7 @@ func (p *Program) setActiveRuntime(rt *runtime) {
 func (p *Program) CheckDownloader(ctx context.Context) error {
 	rt := p.currentRuntime()
 	if rt == nil || rt.downloader == nil {
-		return apperrors.New(apperrors.ErrUnavailable, "[program] 下载器未初始化或后台服务未运行")
+		return errors.New("[program] 下载器未初始化或后台服务未运行")
 	}
 	return rt.downloader.CheckConnection(ctx)
 }
@@ -155,7 +155,7 @@ func (p *Program) CheckDownloader(ctx context.Context) error {
 func (p *Program) RefreshAllRSS(ctx context.Context) error {
 	rt := p.currentRuntime()
 	if rt == nil || rt.refresher == nil || rt.runner == nil {
-		return apperrors.New(apperrors.ErrUnavailable, "[program] 后台服务未运行，无法刷新 RSS")
+		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
 	}
 	rssList, err := p.db.RSS.ListActive(ctx)
 	if err != nil {
@@ -177,11 +177,11 @@ func (p *Program) RefreshAllRSS(ctx context.Context) error {
 // RefreshRSS 立即使用当前运行代次刷新单个 RSS 订阅。
 func (p *Program) RefreshRSS(ctx context.Context, item *model.RSSItem) error {
 	if item == nil {
-		return apperrors.New(apperrors.ErrInvalid, "[program] RSS 项为空")
+		return errors.New("[program] RSS 项为空")
 	}
 	rt := p.currentRuntime()
 	if rt == nil || rt.refresher == nil || rt.runner == nil {
-		return apperrors.New(apperrors.ErrUnavailable, "[program] 后台服务未运行，无法刷新 RSS")
+		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
 	}
 	rt.refresher.FindNewBangumi(ctx, item)
 	if err := ctx.Err(); err != nil {
@@ -198,7 +198,7 @@ func (p *Program) DeleteDownloads(ctx context.Context, hashes []string) error {
 	}
 	rt := p.currentRuntime()
 	if rt == nil || rt.downloader == nil {
-		return apperrors.New(apperrors.ErrUnavailable, "[program] 下载器未初始化或后台服务未运行")
+		return errors.New("[program] 下载器未初始化或后台服务未运行")
 	}
 	return rt.downloader.Delete(ctx, hashes)
 }
@@ -206,11 +206,11 @@ func (p *Program) DeleteDownloads(ctx context.Context, hashes []string) error {
 // SubmitDownload 向当前运行代次的任务执行器提交单个种子下载任务。
 func (p *Program) SubmitDownload(_ context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error {
 	if torrent == nil {
-		return apperrors.New(apperrors.ErrInvalid, "[program] 种子为空")
+		return errors.New("[program] 种子为空")
 	}
 	rt := p.currentRuntime()
 	if rt == nil || rt.runner == nil {
-		return apperrors.New(apperrors.ErrUnavailable, "[program] 后台服务未运行，无法提交下载任务")
+		return errors.New("[program] 后台服务未运行，无法提交下载任务")
 	}
 	rt.runner.Submit(taskrunner.NewAddTask(torrent, bangumi))
 	return nil
@@ -398,7 +398,7 @@ func (p *Program) waitDownloaderReady(
 		}
 
 		if !apperrors.IsRetryable(checkErr) {
-			// API key 无效、SavePath 非法（ErrConfig）等不可重试错误不重试，保留 WebUI 供用户修正配置后重载
+			// API key 无效、SavePath 非法等不可重试错误直接停止，保留 WebUI 供用户修正配置后重载
 			slog.Error("[program] 下载器检查失败，停止自动重试", "error", checkErr)
 			replyPending(checkErr)
 			closeRT()
@@ -439,7 +439,7 @@ func (p *Program) waitDownloaderReady(
 // buildRuntime 根据当前配置初始化并组装新一代后台组件（需在旧代次完全停止后调用）。
 func (p *Program) buildRuntime(cfg *conf.Config) (*runtime, error) {
 	if cfg == nil {
-		return nil, apperrors.New(apperrors.ErrConfig, "[program] 配置未初始化")
+		return nil, errors.New("[program] 配置未初始化")
 	}
 
 	// 动态调整日志等级

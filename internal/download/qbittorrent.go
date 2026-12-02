@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/network"
 )
@@ -31,9 +30,8 @@ type qbTorrentFile struct {
 // qbTorrentInfo qBittorrent 种子列表项信息
 // 对应 API: /api/v2/torrents/info
 type qbTorrentInfo struct {
-	Hash         string  `json:"hash"`          // 种子唯一标识（v1 或截取后的 v2 hash）
+	Hash         string  `json:"hash"`          // 种子唯一标识（v1 或 Hybrid 种子截取后的 v2 hash）
 	InfoHashV1   string  `json:"infohash_v1"`   // BitTorrent v1 info hash
-	InfoHashV2   string  `json:"infohash_v2"`   // BitTorrent v2 info hash
 	Name         string  `json:"name"`          // 种子名称
 	SavePath     string  `json:"save_path"`     // 保存路径
 	State        string  `json:"state"`         // 种子状态（downloading, uploading, error, missingFiles 等）
@@ -139,15 +137,12 @@ func (d *QBittorrentDownloader) endpoint(path string, query url.Values) string {
 // Check 检查连通性和 API key 是否可用 (需要 qBittorrent 5.2.0+)
 func (d *QBittorrentDownloader) Check(ctx context.Context) error {
 	if strings.TrimSpace(d.config.Token) == "" {
-		return apperrors.New(apperrors.ErrConfig, "[qBittorrent] API key 为空，请配置 token")
+		return fmt.Errorf("[qBittorrent] API key 为空，请配置 token")
 	}
 
 	if _, err := d.client.Get(ctx, d.endpoint(qbAPIVersion, nil)); err != nil {
-		// 暂时性故障与 ctx 取消原样返回；其余失败（401/403 token 无效、404 地址配错等）统一视为配置问题
-		if apperrors.IsRetryable(err) || ctx.Err() != nil {
-			return fmt.Errorf("[qBittorrent] 检查连通性: %w", err)
-		}
-		return apperrors.Mark(fmt.Errorf("[qBittorrent] 检查失败，请检查地址与 token 配置（需要 qBittorrent 5.2.0+）: %w", err), apperrors.ErrConfig)
+		// 直接透传 network 的错误标签（401/403 为 ErrConfig，404 为 ErrNotFound，网络/5xx 为 ErrTransient）
+		return fmt.Errorf("[qBittorrent] 检查失败（请检查地址与 token 配置，需要 qBittorrent 5.2.0+）: %w", err)
 	}
 	return nil
 }
@@ -162,7 +157,7 @@ func (d *QBittorrentDownloader) GetTorrentFiles(ctx context.Context, hash string
 
 	respText := string(body)
 	if strings.Contains(respText, "Not Found") {
-		return nil, apperrors.New(apperrors.ErrNotFound, "[qBittorrent] 找不到种子: "+hash)
+		return nil, fmt.Errorf("[qBittorrent] 找不到种子: %s", hash)
 	}
 
 	slog.Debug("[qBittorrent] 获取种子文件列表响应", "hash", hash, "response", respText)
@@ -195,7 +190,6 @@ func (d *QBittorrentDownloader) ListTorrents(ctx context.Context) ([]*TorrentDow
 		info := &TorrentDownloadInfo{
 			Hash:       strings.ToLower(item.Hash),
 			InfoHashV1: strings.ToLower(item.InfoHashV1),
-			InfoHashV2: strings.ToLower(item.InfoHashV2),
 			Name:       item.Name,
 			SavePath:   item.SavePath,
 			ETA:        int(item.Eta),
@@ -246,7 +240,7 @@ func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *TorrentInf
 		return "", fmt.Errorf("[qBittorrent] 添加种子失败: %s", respText)
 	}
 
-	return extractHash(torrentInfo), nil
+	return strings.ToLower(torrentInfo.Hash), nil
 }
 
 // Delete 删除种子

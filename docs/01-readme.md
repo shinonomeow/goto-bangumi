@@ -6,18 +6,15 @@
 
 ## 错误处理与重试约定
 
-- **错误语义类别（Kind）统一定义在 `internal/apperrors`**，只为"上层要据此做不同决定"的情况定义，不定义 `NetworkError` / `ParseError` 之类的结构化错误类型：
+- **错误语义类别（Kind）统一定义在 `internal/apperrors`**，只为"上层要据此走不同分支"的情况定义，其余仅用于日志展示的错误直接用 `fmt.Errorf`：
   - `ErrTransient`：暂时性故障（连接失败、超时、HTTP 429/5xx、gRPC `Unavailable`/`DeadlineExceeded` 等），允许有限次重试，用 `apperrors.IsRetryable(err)` 判断。
-  - `ErrNotFound`：目标不存在（数据库记录、种子、Mikan 未收录、TMDB 搜不到等）。
-  - `ErrConfig`：配置/鉴权有误（token 为空或无效、SavePath 非法、TMDB API key 无效等），需要用户修正，重试无意义。
-  - `ErrInvalid`：调用方输入非法。
-  - `ErrUnavailable`：本服务当前不可用（如后台服务未运行）。
+  - `ErrNotFound`：目标不存在（主要用于数据库查询给 API / 刷新判断记录是否存在）。
+  - `ErrConfig`：配置/鉴权有误（主要用于 TMDB API key 401/403 时阻止静默降级）。
 - **只在边界层打标签**：用 `apperrors.Mark(err, kind)` / `apperrors.New(kind, msg)`，打标签不改变错误信息、不丢失原因链。边界层包括：
   - `network`：按 HTTP 通用语义分类（传输失败/429/5xx → `ErrTransient`，401/403 → `ErrConfig`，404 → `ErrNotFound`，其他非 2xx 不打标签）。
-  - `download`：HTTP 下载器透传 network 的标签；CloudDrive2 用 `classifyGRPC` 映射 gRPC codes；本地配置校验失败为 `ErrConfig`。
+  - `download`：只区分是否可重试——HTTP 下载器透传 `network` 错误，CloudDrive2 用 `classifyGRPC` 将暂时性 gRPC 错误标为 `ErrTransient`，其余确定性错误直接 `fmt.Errorf`。
   - `parser`：Mikan/TMDB 未找到为 `ErrNotFound`。
   - `database`：gorm 查询回调统一把 `gorm.ErrRecordNotFound` 标记为 `ErrNotFound`。
-  - `core.Program`：后台未运行为 `ErrUnavailable`，入参为空为 `ErrInvalid`。
 - **中间层只包装不改标签**：用 `fmt.Errorf("动作: %w", err)` 补充上下文，禁止用 `%v` 或重新 `errors.New` 截断原因链；消费层只用 `errors.Is` 判断。
 - **ctx 取消不是错误类别**：调用方 ctx 取消/超时原样返回 `ctx.Err()`，不打任何标签，`IsRetryable` 对其返回 false。
 - **只重试暂时性错误，不做解析重试**：标题/集数解析失败、鉴权失败、配置/路径非法等确定性错误重试没有意义，直接返回错误终止并暴露问题。TaskRunner handler 统一用 `retryPolicy` 做有次数上限的重试（add 5 次、downloading 列表 20 次、rename 3 次）。
@@ -47,3 +44,4 @@
 ## 参考文档
 
 - [CloudDrive2 (115open) API 实测记录与选型结论](./02-clouddrive2-api.md)
+- [下载器错误分类与重试说明（qBittorrent / CloudDrive2）](./03-downloader-errors.md)

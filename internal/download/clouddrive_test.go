@@ -2,7 +2,6 @@ package download
 
 import (
 	"context"
-	"errors"
 	"net"
 	"path"
 	"sync"
@@ -438,8 +437,8 @@ func TestCloudDriveDownloader_CheckRequiresExistingSavePath(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when SavePath does not exist")
 	}
-	if !errors.Is(err, apperrors.ErrConfig) || apperrors.IsRetryable(err) {
-		t.Fatalf("missing SavePath should be ErrConfig and not retryable: %v", err)
+	if apperrors.IsRetryable(err) {
+		t.Fatalf("missing SavePath should not be retryable: %v", err)
 	}
 	if rpc.createFolderHits != 0 {
 		t.Fatalf("Check must not auto-create SavePath, CreateFolder hits = %d", rpc.createFolderHits)
@@ -469,7 +468,7 @@ func TestCloudDriveDownloader_GetTorrentFilesReturnsErrorWhenMissing(t *testing.
 	if err == nil {
 		t.Fatalf("expected error when downloaded entry is missing, got files=%v", files)
 	}
-	if !errors.Is(err, apperrors.ErrNotFound) || apperrors.IsRetryable(err) {
-		t.Fatalf("missing entry should be ErrNotFound and not retryable: %v", err)
+	if apperrors.IsRetryable(err) {
+		t.Fatalf("missing entry should not be retryable: %v", err)
 	}
 }

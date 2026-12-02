@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"goto-bangumi/internal/conf"
@@ -71,7 +72,7 @@ func (d *MockDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo, save
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	hash := extractHash(torrentInfo)
+	hash := strings.ToLower(torrentInfo.Hash)
 	d.torrents[hash] = &mockTorrent{
 		info: &TorrentDownloadInfo{
 			Hash:     hash,

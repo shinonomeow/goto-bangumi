@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
@@ -67,7 +66,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 				if task.MissingCount >= maxMissingMisses {
 					_ = db.Torrent.AddError(ctx, task.Torrent.Link)
 					results[task] = taskrunner.PhaseResult{
-						Err: apperrors.Mark(fmt.Errorf("torrent missing from downloader after %d checks (duid=%s)", task.MissingCount, task.Torrent.DownloadUID), apperrors.ErrNotFound),
+						Err: fmt.Errorf("torrent missing from downloader after %d checks (duid=%s)", task.MissingCount, task.Torrent.DownloadUID),
 					}
 					continue
 				}
@@ -123,8 +122,8 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 	}
 }
 
-// buildTorrentIndex 将下载器返回的列表按 Hash / InfoHashV1 / InfoHashV2（前 40 位）建小写索引，
-// 命中后始终通过 info.Hash 获取下载器认定的真实主键。
+// buildTorrentIndex 将下载器返回的列表按 Hash 与 InfoHashV1 建小写索引，
+// 命中后始终通过 info.Hash 获取下载器认定的真实主键（兼容 qBittorrent 对 Hybrid 种子取截断 v2 为主键的情况）。
 func buildTorrentIndex(torrents []*download.TorrentDownloadInfo) map[string]*download.TorrentDownloadInfo {
 	index := make(map[string]*download.TorrentDownloadInfo, len(torrents)*2)
 	for _, item := range torrents {
@@ -133,12 +132,6 @@ func buildTorrentIndex(torrents []*download.TorrentDownloadInfo) map[string]*dow
 		}
 		if v1 := strings.ToLower(item.InfoHashV1); v1 != "" {
 			index[v1] = item
-		}
-		if v2 := strings.ToLower(item.InfoHashV2); v2 != "" {
-			if len(v2) > 40 {
-				v2 = v2[:40]
-			}
-			index[v2] = item
 		}
 	}
 	return index

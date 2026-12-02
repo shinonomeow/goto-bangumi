@@ -12,7 +12,6 @@ import (
 	"time"
 
 	clouddrive "goto-bangumi/gen"
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/conf"
 
 	"golang.org/x/time/rate"
@@ -211,10 +210,10 @@ func (d *CloudDriveDownloader) resolvePath(p string) string {
 // 首次启动检查通过后会固化 savePath、cloudName、cloudAcctID 与限速器；
 func (d *CloudDriveDownloader) Check(ctx context.Context) error {
 	if d.token == "" {
-		return apperrors.New(apperrors.ErrConfig, "[CloudDrive2] API token 为空，请配置 token")
+		return fmt.Errorf("[CloudDrive2] API token 为空，请配置 token")
 	}
 	if d.savePath == "" {
-		return apperrors.New(apperrors.ErrConfig, "[CloudDrive2] SavePath 为空，请配置下载路径")
+		return fmt.Errorf("[CloudDrive2] SavePath 为空，请配置下载路径")
 	}
 
 	// 优先通过 FindFileByPath 校验 SavePath 已存在并直接提取内嵌 CloudAPI
@@ -224,25 +223,25 @@ func (d *CloudDriveDownloader) Check(ctx context.Context) error {
 	})
 	if err != nil {
 		if status.Code(err) == codes.NotFound {
-			return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 不存在，请先手动创建目录: %s", d.savePath), apperrors.ErrConfig)
+			return fmt.Errorf("[CloudDrive2] SavePath 不存在，请先手动创建目录: %s", d.savePath)
 		}
 		return classifyGRPC(ctx, "CloudDrive2 FindFileByPath", err)
 	}
 	if !f.GetIsDirectory() {
-		return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 不是目录: %s", d.savePath), apperrors.ErrConfig)
+		return fmt.Errorf("[CloudDrive2] SavePath 不是目录: %s", d.savePath)
 	}
 	if f.GetReadOnly() {
-		return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 所在云盘为只读: %s", f.GetFullPathName()), apperrors.ErrConfig)
+		return fmt.Errorf("[CloudDrive2] SavePath 所在云盘为只读: %s", f.GetFullPathName())
 	}
 	if !f.GetCanOfflineDownload() {
-		return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 不支持离线下载: %s", f.GetFullPathName()), apperrors.ErrConfig)
+		return fmt.Errorf("[CloudDrive2] SavePath 不支持离线下载: %s", f.GetFullPathName())
 	}
 
 	canonicalPath := f.GetFullPathName()
 
 	ca := f.GetCloudAPI()
 	if ca == nil || ca.GetName() == "" || ca.GetUserName() == "" {
-		return apperrors.Mark(fmt.Errorf("[CloudDrive2] SavePath 未返回云盘账号信息: %s", canonicalPath), apperrors.ErrConfig)
+		return fmt.Errorf("[CloudDrive2] SavePath 未返回云盘账号信息: %s", canonicalPath)
 	}
 
 	// 运行期间的重复 Check 只验证连通性与路径权限，不再改写已初始化字段，保证运行期只读安全
@@ -332,7 +331,7 @@ func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo
 		return "", fmt.Errorf("[CloudDrive2] add offline failed: %s", result.GetErrorMessage())
 	}
 
-	hash := extractHash(torrentInfo)
+	hash := strings.ToLower(torrentInfo.Hash)
 	if hash != "" {
 		d.mu.Lock()
 		d.taskFolders[hash] = targetFolder
@@ -442,7 +441,7 @@ func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string)
 			}
 		}
 		if !found {
-			return nil, apperrors.Mark(fmt.Errorf("[CloudDrive2] offline task not found: %s", hash), apperrors.ErrNotFound)
+			return nil, fmt.Errorf("[CloudDrive2] offline task not found: %s", hash)
 		}
 		d.mu.Lock()
 		d.offlineMeta[lowerHash] = cloudDriveOfflineMeta{
@@ -473,7 +472,7 @@ func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string)
 		}
 	}
 	if target == nil {
-		return nil, apperrors.Mark(fmt.Errorf("[CloudDrive2] downloaded entry not found in %s (name=%q, fileId=%q)", baseFolder, taskName, fileID), apperrors.ErrNotFound)
+		return nil, fmt.Errorf("[CloudDrive2] downloaded entry not found in %s (name=%q, fileId=%q)", baseFolder, taskName, fileID)
 	}
 
 	if !target.GetIsDirectory() {

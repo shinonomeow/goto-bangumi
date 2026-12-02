@@ -344,7 +344,7 @@ func TestClient_ErrorKind(t *testing.T) {
 			},
 		},
 	}
-	kinds := []error{apperrors.ErrTransient, apperrors.ErrConfig, apperrors.ErrNotFound, apperrors.ErrInvalid, apperrors.ErrUnavailable}
+	kinds := []error{apperrors.ErrTransient, apperrors.ErrConfig, apperrors.ErrNotFound}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

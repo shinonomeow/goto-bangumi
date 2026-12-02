@@ -655,10 +655,10 @@ func TestProbe2_OfflineAddAPIs(t *testing.T) {
 
 	t1 := loadTestTorrent(t, "./test_data/test1.torrent") // Hybrid V1 + V2
 	t2 := loadTestTorrent(t, "./test_data/test2.torrent") // V1 only
-	pureV1Magnet := "magnet:?xt=urn:btih:" + t1.InfoHashV1
+	pureV1Magnet := "magnet:?xt=urn:btih:" + t1.Hash
 
-	t.Logf("test1(Hybrid): v1=%s v2=%s magnet=%s", t1.InfoHashV1, t1.InfoHashV2, t1.MagnetURI)
-	t.Logf("test2(V1):     v1=%s magnet=%s", t2.InfoHashV1, t2.MagnetURI)
+	t.Logf("test1(Hybrid): hash=%s magnet=%s", t1.Hash, t1.MagnetURI)
+	t.Logf("test2(V1):     hash=%s magnet=%s", t2.Hash, t2.MagnetURI)
 
 	// 注册结束后清理本次提交的离线任务记录
 	var addedHashes []string
@@ -699,14 +699,14 @@ func TestProbe2_OfflineAddAPIs(t *testing.T) {
 	// 2.1 目标目录不存在
 	callAdd("2.1_目录不存在", t2.MagnetURI, path.Join(sandbox, "no_such_dir"), nil)
 
-	// 2.2 Hybrid 完整 MagnetURI (含 btih + btmh) vs 纯 V1
+	// 2.2 Hybrid 完整 MagnetURI vs 纯 V1
 	callAdd("2.2a_Hybrid完整MagnetURI", t1.MagnetURI, subA, proto.Uint64(5))
-	addedHashes = append(addedHashes, t1.InfoHashV1)
+	addedHashes = append(addedHashes, t1.Hash)
 	callAdd("2.2b_Hybrid精简纯V1", pureV1Magnet, subB, nil)
 
 	// 2.3 V1 磁力 + checkFolderAfterSecs
 	callAdd("2.3_V1磁力+checkFolderAfterSecs=5", t2.MagnetURI, subA, proto.Uint64(5))
-	addedHashes = append(addedHashes, t2.InfoHashV1)
+	addedHashes = append(addedHashes, t2.Hash)
 
 	// 2.4 重复提交同一磁力（同目录 & 换目录）
 	callAdd("2.4a_重复提交同目录", t2.MagnetURI, subA, nil)
@@ -744,11 +744,11 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 			t.Fatalf("解析 CD2_TEST_MAGNET 失败: %v", err)
 		}
 		targetMagnet = custom
-		targetHash = ti.InfoHashV1
+		targetHash = ti.Hash
 	} else {
 		ti := loadTestTorrent(t, "./test_data/test2.torrent")
 		targetMagnet = ti.MagnetURI
-		targetHash = ti.InfoHashV1
+		targetHash = ti.Hash
 	}
 	t.Logf("测试目标 hash=%s magnet=%s", targetHash, targetMagnet)
 	env.cleanupOfflineHashes([]string{targetHash}, false)

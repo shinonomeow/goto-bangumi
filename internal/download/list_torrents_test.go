@@ -60,7 +60,6 @@ func TestQBittorrentDownloader_ListTorrents(t *testing.T) {
 			{
 				Hash:         "AABBCCDD11223344556677889900AABBCCDD1122",
 				InfoHashV1:   "111122223333444455556666777788889999AAAA",
-				InfoHashV2:   "AABBCCDD11223344556677889900AABBCCDD11223344556677889900AABBCCDD",
 				Name:         "[ANi] 下载中番剧 - 01.mp4",
 				SavePath:     "/downloads/Bangumi/AnimeA/Season 1",
 				State:        "downloading",
@@ -126,15 +125,12 @@ func TestQBittorrentDownloader_ListTorrents(t *testing.T) {
 		t.Fatalf("len(items) = %d, want 4", len(items))
 	}
 
-	// 1. 下载中（同时校验 Hash / InfoHashV1 / InfoHashV2 统一小写）
+	// 1. 下载中（同时校验 Hash / InfoHashV1 统一小写）
 	if items[0].Hash != "aabbccdd11223344556677889900aabbccdd1122" {
 		t.Errorf("items[0].Hash = %q", items[0].Hash)
 	}
 	if items[0].InfoHashV1 != "111122223333444455556666777788889999aaaa" {
 		t.Errorf("items[0].InfoHashV1 = %q", items[0].InfoHashV1)
-	}
-	if items[0].InfoHashV2 != "aabbccdd11223344556677889900aabbccdd11223344556677889900aabbccdd" {
-		t.Errorf("items[0].InfoHashV2 = %q", items[0].InfoHashV2)
 	}
 	if items[0].Status != DownloadStatusDownloading || items[0].ETA != 120 {
 		t.Errorf("items[0] = %+v, want downloading/eta=120", items[0])
@@ -179,12 +175,12 @@ func TestQBittorrentDownloader_CheckErrorKind(t *testing.T) {
 	tests := []struct {
 		name      string
 		status    int
-		config    bool
+		wantKind  error
 		retryable bool
 	}{
-		{"404地址配错视为配置问题", http.StatusNotFound, true, false},
-		{"403token无效视为配置问题", http.StatusForbidden, true, false},
-		{"502暂时不可用可重试", http.StatusBadGateway, false, true},
+		{"404地址配错透传ErrNotFound且不可重试", http.StatusNotFound, apperrors.ErrNotFound, false},
+		{"403token无效透传ErrConfig且不可重试", http.StatusForbidden, apperrors.ErrConfig, false},
+		{"502暂时不可用透传ErrTransient且可重试", http.StatusBadGateway, apperrors.ErrTransient, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -201,8 +197,8 @@ func TestQBittorrentDownloader_CheckErrorKind(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error")
 			}
-			if got := errors.Is(err, apperrors.ErrConfig); got != tt.config {
-				t.Errorf("errors.Is(err, ErrConfig) = %v, want %v (err=%v)", got, tt.config, err)
+			if !errors.Is(err, tt.wantKind) {
+				t.Errorf("errors.Is(err, %v) = false (err=%v)", tt.wantKind, err)
 			}
 			if got := apperrors.IsRetryable(err); got != tt.retryable {
 				t.Errorf("IsRetryable = %v, want %v (err=%v)", got, tt.retryable, err)
@@ -218,8 +214,11 @@ func TestQBittorrentDownloader_CheckEmptyToken(t *testing.T) {
 	})
 
 	err := dl.Check(context.Background())
-	if !errors.Is(err, apperrors.ErrConfig) {
-		t.Fatalf("err = %v, want ErrConfig", err)
+	if err == nil {
+		t.Fatal("expected error when token is empty")
+	}
+	if apperrors.IsRetryable(err) {
+		t.Fatalf("empty token should not be retryable: %v", err)
 	}
 }
 

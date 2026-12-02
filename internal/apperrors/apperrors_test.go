@@ -33,11 +33,11 @@ func TestMarkNil(t *testing.T) {
 }
 
 func TestNew(t *testing.T) {
-	err := New(ErrUnavailable, "background service not running")
-	if !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("errors.Is(err, ErrUnavailable) = false, want true")
+	err := New(ErrNotFound, "bangumi 1 not found")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("errors.Is(err, ErrNotFound) = false, want true")
 	}
-	if got, want := err.Error(), "background service not running"; got != want {
+	if got, want := err.Error(), "bangumi 1 not found"; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 }

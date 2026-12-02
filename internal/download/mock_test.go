@@ -85,16 +85,15 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 	ctx := context.Background()
 
 	torrentInfo := &TorrentInfo{
-		Name:       "Test Anime - 01",
-		InfoHashV1: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
-		InfoHashV2: "ffff6666777788889999000011112222333344445555666677778888",
+		Name: "Test Anime - 01",
+		Hash: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
 	}
 	hash, err := d.Add(ctx, torrentInfo, "/downloads/test")
 	if err != nil {
 		t.Fatalf("Add error: %v", err)
 	}
-	if hash != torrentInfo.InfoHashV1 {
-		t.Fatalf("hash = %q, want %q", hash, torrentInfo.InfoHashV1)
+	if hash != torrentInfo.Hash {
+		t.Fatalf("hash = %q, want %q", hash, torrentInfo.Hash)
 	}
 
 	// 第 1 次批量拉取：返回 1 条（使用主 hash），未完成，ETA=200
@@ -169,8 +168,8 @@ func TestMockDownloader_RenameAndMove(t *testing.T) {
 	ctx := context.Background()
 
 	torrentInfo := &TorrentInfo{
-		Name:       "Rename Test",
-		InfoHashV1: "rename111122223333444455556666777788889999",
+		Name: "Rename Test",
+		Hash: "rename1111222233334444555566667777888899",
 	}
 	hash, _ := d.Add(ctx, torrentInfo, "/downloads/original")
 
@@ -199,20 +198,20 @@ func TestMockDownloader_RenameAndMove(t *testing.T) {
 	}
 }
 
-func TestMockDownloader_V2OnlyHashTruncated(t *testing.T) {
+func TestMockDownloader_HashNormalizedLowercase(t *testing.T) {
 	d := newTestMock(t)
 	ctx := context.Background()
 
-	v2Full := "V2HASH99998888777766665555444433332222111100001111"
+	upperHash := "AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555"
 	torrentInfo := &TorrentInfo{
-		Name:       "V2 Only Test",
-		InfoHashV2: v2Full,
+		Name: "Uppercase Hash Test",
+		Hash: upperHash,
 	}
 	hash, err := d.Add(ctx, torrentInfo, "/downloads/test")
 	if err != nil {
 		t.Fatalf("Add error: %v", err)
 	}
-	want := strings.ToLower(v2Full[:40])
+	want := strings.ToLower(upperHash)
 	if hash != want {
 		t.Fatalf("hash = %q, want %q", hash, want)
 	}
@@ -244,8 +243,8 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 
 	// 2. Add 种子
 	torrentInfo := &TorrentInfo{
-		Name:       "Lifecycle Test Anime - 01",
-		InfoHashV1: "lifecycle1111222233334444555566667777aaaa",
+		Name: "Lifecycle Test Anime - 01",
+		Hash: "lifecycle1111222233334444555566667777aaa",
 	}
 	hash, err := d.Add(ctx, torrentInfo, "/downloads/lifecycle")
 	if err != nil {

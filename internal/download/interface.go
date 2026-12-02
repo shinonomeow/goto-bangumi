@@ -21,8 +21,7 @@ const (
 // TorrentDownloadInfo 种子下载信息（各下载器 ListTorrents 返回的统一结构）
 type TorrentDownloadInfo struct {
 	Hash       string                `json:"hash"`
-	InfoHashV1 string                `json:"infohash_v1"` // 可选：BitTorrent v1 hash（qBittorrent 提供）
-	InfoHashV2 string                `json:"infohash_v2"` // 可选：BitTorrent v2 hash（qBittorrent 提供）
+	InfoHashV1 string                `json:"infohash_v1"` // 可选：BitTorrent v1 hash（qBittorrent 对 Hybrid 种子主 hash 为截断 v2 时用于反查修正）
 	Name       string                `json:"name"`
 	SavePath   string                `json:"save_path"`
 	Status     TorrentDownloadStatus `json:"status"`
@@ -77,21 +76,4 @@ func NewDownloader(downloaderType string) BaseDownloader {
 		slog.Warn("未知的下载器类型，使用默认的 qBittorrent 下载器", "type", downloaderType)
 		return NewQBittorrentDownloader()
 	}
-}
-
-// extractHash 从 TorrentInfo 提取主 info hash（统一小写）：
-// 优先使用 40 位 v1 hash（qBittorrent 与 CloudDrive2/115open 均默认以 v1 为主），
-// 仅当为纯 v2 种子时截取 v2 hash 前 40 位。
-func extractHash(info *TorrentInfo) string {
-	if info.InfoHashV1 != "" {
-		return strings.ToLower(info.InfoHashV1)
-	}
-	if info.InfoHashV2 != "" {
-		v2 := strings.ToLower(info.InfoHashV2)
-		if len(v2) > 40 {
-			return v2[:40]
-		}
-		return v2
-	}
-	return ""
 }

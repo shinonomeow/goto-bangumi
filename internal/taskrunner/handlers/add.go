@@ -32,7 +32,7 @@ func NewAddHandler(db *database.DB, dl *download.DownloadClient) taskrunner.Phas
 
 		task.Torrent.DownloadUID = hash
 		task.Torrent.Downloaded = model.DownloadSending
-		if err := db.AddTorrentDUID(ctx, task.Torrent.Link, hash); err != nil {
+		if err := db.Torrent.AddDUID(ctx, task.Torrent.Link, hash); err != nil {
 			return taskrunner.PhaseResult{Err: fmt.Errorf("update torrent duid: %w", err)}
 		}
 
@@ -43,6 +43,7 @@ func NewAddHandler(db *database.DB, dl *download.DownloadClient) taskrunner.Phas
 }
 
 // genSavePath 根据番剧信息生成保存路径
+// 路径格式: OfficialTitle (Year)/Season N
 func genSavePath(bangumi *model.Bangumi) string {
 	folder := bangumi.OfficialTitle
 	if bangumi.Year != "" {

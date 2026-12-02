@@ -6,8 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"gorm.io/gorm"
-
+	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/rss"
 )
@@ -50,7 +49,7 @@ func (s *Server) handleListRSS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
 		return
 	}
-	items, err := s.db.ListRSS(r.Context())
+	items, err := s.db.RSS.List(r.Context())
 	if err != nil {
 		slog.Error("[api] 获取 RSS 列表失败", "error", err)
 		writeError(w, http.StatusInternalServerError, "Failed to list RSS", "获取 RSS 列表失败")
@@ -79,10 +78,10 @@ func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if existing, err := s.db.GetRSSByURL(r.Context(), link); err == nil && existing != nil {
+	if existing, err := s.db.RSS.GetByURL(r.Context(), link); err == nil && existing != nil {
 		writeError(w, http.StatusNotAcceptable, "RSS link already exists", "RSS 链接已存在")
 		return
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	} else if err != nil && !errors.Is(err, database.ErrNotFound) {
 		slog.Error("[api] 查询重复 RSS 失败", "url", link, "error", err)
 		writeError(w, http.StatusInternalServerError, "Failed to check RSS", "检查 RSS 失败")
 		return
@@ -110,7 +109,7 @@ func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
 		ExcludeFilter: body.ExcludeFilter,
 		Enabled:       true,
 	}
-	if err := s.db.CreateRSS(r.Context(), item); err != nil {
+	if err := s.db.RSS.Create(r.Context(), item); err != nil {
 		slog.Error("[api] 创建 RSS 失败", "url", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to add RSS", "添加 RSS 失败")
 		return
@@ -128,9 +127,9 @@ func (s *Server) handleUpdateRSS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
 		return
 	}
-	existing, err := s.db.GetRSSByID(r.Context(), id)
+	existing, err := s.db.RSS.GetByID(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "RSS not found", "RSS 不存在")
 			return
 		}
@@ -156,7 +155,7 @@ func (s *Server) handleUpdateRSS(w http.ResponseWriter, r *http.Request) {
 	existing.IncludeFilter = body.IncludeFilter
 	existing.ExcludeFilter = body.ExcludeFilter
 
-	if err := s.db.UpdateRSS(r.Context(), existing); err != nil {
+	if err := s.db.RSS.Update(r.Context(), existing); err != nil {
 		slog.Error("[api] 更新 RSS 失败", "id", id, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to update RSS", "更新 RSS 失败")
 		return
@@ -174,7 +173,7 @@ func (s *Server) handleDeleteRSS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
 		return
 	}
-	if err := s.db.DeleteRSS(r.Context(), id); err != nil {
+	if err := s.db.RSS.Delete(r.Context(), id); err != nil {
 		slog.Error("[api] 删除 RSS 失败", "id", id, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to delete RSS", "删除 RSS 失败")
 		return
@@ -192,7 +191,7 @@ func (s *Server) handleDeleteRSSMany(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID list", "RSS ID 列表格式错误")
 		return
 	}
-	if err := s.db.DeleteRSSMany(r.Context(), ids); err != nil {
+	if err := s.db.RSS.DeleteMany(r.Context(), ids); err != nil {
 		slog.Error("[api] 批量删除 RSS 失败", "ids", ids, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to delete RSS items", "批量删除 RSS 失败")
 		return
@@ -210,7 +209,7 @@ func (s *Server) handleDisableRSS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
 		return
 	}
-	if err := s.db.SetRSSEnabled(r.Context(), id, false); err != nil {
+	if err := s.db.RSS.SetEnabled(r.Context(), id, false); err != nil {
 		slog.Error("[api] 禁用 RSS 失败", "id", id, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to disable RSS", "禁用 RSS 失败")
 		return
@@ -228,7 +227,7 @@ func (s *Server) handleDisableRSSMany(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID list", "RSS ID 列表格式错误")
 		return
 	}
-	if err := s.db.SetRSSEnabledMany(r.Context(), ids, false); err != nil {
+	if err := s.db.RSS.SetEnabledMany(r.Context(), ids, false); err != nil {
 		slog.Error("[api] 批量禁用 RSS 失败", "ids", ids, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to disable RSS items", "批量禁用 RSS 失败")
 		return
@@ -246,7 +245,7 @@ func (s *Server) handleEnableRSSMany(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID list", "RSS ID 列表格式错误")
 		return
 	}
-	if err := s.db.SetRSSEnabledMany(r.Context(), ids, true); err != nil {
+	if err := s.db.RSS.SetEnabledMany(r.Context(), ids, true); err != nil {
 		slog.Error("[api] 批量启用 RSS 失败", "ids", ids, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to enable RSS items", "批量启用 RSS 失败")
 		return
@@ -277,9 +276,9 @@ func (s *Server) handleRefreshRSS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
 		return
 	}
-	item, err := s.db.GetRSSByID(r.Context(), id)
+	item, err := s.db.RSS.GetByID(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "RSS not found", "RSS 不存在")
 			return
 		}
@@ -304,9 +303,9 @@ func (s *Server) handleGetRSSTorrents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
 		return
 	}
-	item, err := s.db.GetRSSByID(r.Context(), id)
+	item, err := s.db.RSS.GetByID(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "RSS not found", "RSS 不存在")
 			return
 		}
@@ -329,7 +328,7 @@ func (s *Server) handleGetRSSTorrents(w http.ResponseWriter, r *http.Request) {
 			URL:      t.Link,
 			Homepage: t.Homepage,
 		}
-		if existing, err := s.db.GetTorrentByURL(r.Context(), t.Link); err == nil && existing != nil {
+		if existing, err := s.db.Torrent.GetByURL(r.Context(), t.Link); err == nil && existing != nil {
 			dto.Downloaded = existing.Downloaded != model.DownloadNone
 			dto.Renamed = existing.Renamed
 		}

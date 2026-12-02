@@ -43,7 +43,7 @@ func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*mode
 	var bangumi *model.Bangumi
 	if r.db != nil {
 		var err error
-		bangumi, err = r.db.GetBangumiByOfficialTitle(pathInfo.BangumiName)
+		bangumi, err = r.db.Bangumi.GetByOfficialTitle(pathInfo.BangumiName)
 		if err != nil {
 			slog.Debug("[rename] Failed to get bangumi from database", "name", torrent.Name, "bangumiName", pathInfo.BangumiName, "error", err)
 			// 如果没有找到的话,就新建一个 bangumi

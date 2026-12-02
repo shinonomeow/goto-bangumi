@@ -34,8 +34,8 @@ func newTestDB(t *testing.T, torrents ...*model.Torrent) *database.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	for _, tr := range torrents {
-		if err := db.CreateTorrent(context.Background(), tr); err != nil {
-			t.Fatalf("CreateTorrent error: %v", err)
+		if err := db.Torrent.Create(context.Background(), tr); err != nil {
+			t.Fatalf("Torrent.Create error: %v", err)
 		}
 	}
 	return db
@@ -43,11 +43,11 @@ func newTestDB(t *testing.T, torrents ...*model.Torrent) *database.DB {
 
 func loadTorrent(t *testing.T, db *database.DB, link string) model.Torrent {
 	t.Helper()
-	var got model.Torrent
-	if err := db.Where("link = ?", link).First(&got).Error; err != nil {
+	got, err := db.Torrent.GetByURL(context.Background(), link)
+	if err != nil {
 		t.Fatalf("query torrent %s error: %v", link, err)
 	}
-	return got
+	return *got
 }
 
 func TestDownloadingHandler_RetriesNetworkErrorWithoutReturningErr(t *testing.T) {

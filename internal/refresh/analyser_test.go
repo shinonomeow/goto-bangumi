@@ -213,7 +213,7 @@ func TestCreateBangumi(t *testing.T) {
 	r.createBangumi(context.Background(), torrent, rssItem)
 
 	// 验证数据库中是否创建了番剧
-	bangumi, err := db.GetBangumiByOfficialTitle("弹珠汽水瓶里的千岁同学")
+	bangumi, err := db.Bangumi.GetByOfficialTitle("弹珠汽水瓶里的千岁同学")
 	if err != nil {
 		t.Fatalf("查询番剧失败: %v", err)
 	}

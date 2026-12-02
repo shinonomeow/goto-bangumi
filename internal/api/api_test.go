@@ -547,7 +547,7 @@ func TestRSSEndpoints(t *testing.T) {
 	rssID := list[0].ID
 
 	// 3. Get RSS torrents（并合并数据库已下载状态）
-	_ = env.db.CreateTorrent(context.Background(), &model.Torrent{
+	_ = env.db.Torrent.Create(context.Background(), &model.Torrent{
 		Link:       "https://mikanani.me/Download/ep1.torrent",
 		Name:       "[ANi] 败犬女主太多了 - 01 [1080P][Baha][WEB-DL]",
 		Downloaded: model.DownloadDone,
@@ -580,14 +580,14 @@ func TestRSSEndpoints(t *testing.T) {
 	if rec := env.doJSON(http.MethodPost, "/api/v1/rss/disable/many", cookie, []uint{rssID}); rec.Code != http.StatusOK {
 		t.Fatalf("POST /rss/disable/many = %d", rec.Code)
 	}
-	gotItem, _ := env.db.GetRSSByID(context.Background(), rssID)
+	gotItem, _ := env.db.RSS.GetByID(context.Background(), rssID)
 	if gotItem.Enabled {
 		t.Fatal("RSS should be disabled")
 	}
 	if rec := env.doJSON(http.MethodPost, "/api/v1/rss/enable/many", cookie, []uint{rssID}); rec.Code != http.StatusOK {
 		t.Fatalf("POST /rss/enable/many = %d", rec.Code)
 	}
-	gotItem, _ = env.db.GetRSSByID(context.Background(), rssID)
+	gotItem, _ = env.db.RSS.GetByID(context.Background(), rssID)
 	if !gotItem.Enabled {
 		t.Fatal("RSS should be enabled")
 	}
@@ -602,7 +602,7 @@ func TestRSSEndpoints(t *testing.T) {
 	if rec := env.doJSON(http.MethodPost, "/api/v1/rss/delete/many", cookie, []uint{rssID}); rec.Code != http.StatusOK {
 		t.Fatalf("POST /rss/delete/many = %d", rec.Code)
 	}
-	remaining, _ := env.db.ListRSS(context.Background())
+	remaining, _ := env.db.RSS.List(context.Background())
 	if len(remaining) != 0 {
 		t.Fatalf("expected 0 RSS after delete, got %d", len(remaining))
 	}
@@ -655,11 +655,11 @@ func TestBangumiAndPosterEndpoints(t *testing.T) {
 			},
 		},
 	}
-	if err := env.db.CreateBangumi(b); err != nil {
-		t.Fatalf("CreateBangumi error: %v", err)
+	if err := env.db.Bangumi.Create(b); err != nil {
+		t.Fatalf("Bangumi.Create error: %v", err)
 	}
 	// 关联一个种子，测试 file=true 删除
-	_ = env.db.CreateTorrent(context.Background(), &model.Torrent{
+	_ = env.db.Torrent.Create(context.Background(), &model.Torrent{
 		Link:        "https://mikanani.me/Download/b1.torrent",
 		DownloadUID: "hash-abc-123",
 		BangumiID:   b.ID,
@@ -695,9 +695,9 @@ func TestBangumiAndPosterEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH /bangumi/update/1 = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	stored, err := env.db.GetBangumiByIDUnscoped(context.Background(), b.ID)
+	stored, err := env.db.Bangumi.GetByIDUnscoped(context.Background(), b.ID)
 	if err != nil {
-		t.Fatalf("GetBangumiByIDUnscoped error: %v", err)
+		t.Fatalf("Bangumi.GetByIDUnscoped error: %v", err)
 	}
 	if stored.OfficialTitle != "败犬女主太多了！" || stored.Offset != 2 || stored.PosterLink != posterURL {
 		t.Fatalf("unexpected stored bangumi after update: %+v", stored)
@@ -734,17 +734,17 @@ func TestBangumiAndPosterEndpoints(t *testing.T) {
 	if len(env.prog.deletedHashes) != 1 || env.prog.deletedHashes[0] != "hash-abc-123" {
 		t.Fatalf("deletedHashes = %v, want [hash-abc-123]", env.prog.deletedHashes)
 	}
-	listAfter, _ := env.db.ListAllBangumiWithDetails(context.Background())
+	listAfter, _ := env.db.Bangumi.ListAllWithDetails(context.Background())
 	if len(listAfter) != 0 {
 		t.Fatalf("expected 0 bangumis after hard delete, got %d", len(listAfter))
 	}
 
 	// 7. Reset all
-	_ = env.db.CreateBangumi(&model.Bangumi{OfficialTitle: "测试重置", Season: 1})
+	_ = env.db.Bangumi.Create(&model.Bangumi{OfficialTitle: "测试重置", Season: 1})
 	if rec := env.doJSON(http.MethodGet, "/api/v1/bangumi/reset/all", cookie, nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET /bangumi/reset/all = %d", rec.Code)
 	}
-	listAfter, _ = env.db.ListAllBangumiWithDetails(context.Background())
+	listAfter, _ = env.db.Bangumi.ListAllWithDetails(context.Background())
 	if len(listAfter) != 0 {
 		t.Fatalf("expected 0 bangumis after reset/all, got %d", len(listAfter))
 	}
@@ -835,7 +835,7 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /rss/subscribe = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	rssList, _ := env.db.ListRSS(context.Background())
+	rssList, _ := env.db.RSS.List(context.Background())
 	if len(rssList) != 1 || rssList[0].Name != "败犬女主太多了" || !rssList[0].Enabled {
 		t.Fatalf("unexpected subscribed rss: %+v", rssList)
 	}
@@ -875,7 +875,7 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /torrent/disable = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	gotTorrent, err := env.db.GetTorrentByURL(context.Background(), "https://mikanani.me/Download/makeine_02_720p.torrent")
+	gotTorrent, err := env.db.Torrent.GetByURL(context.Background(), "https://mikanani.me/Download/makeine_02_720p.torrent")
 	if err != nil || gotTorrent.Downloaded != model.DownloadDone || !gotTorrent.Renamed {
 		t.Fatalf("expected disabled torrent downloaded+renamed, got %+v err=%v", gotTorrent, err)
 	}
@@ -886,7 +886,7 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /torrent/delete = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	if _, err := env.db.GetTorrentByURL(context.Background(), "https://mikanani.me/Download/makeine_02_720p.torrent"); err == nil {
+	if _, err := env.db.Torrent.GetByURL(context.Background(), "https://mikanani.me/Download/makeine_02_720p.torrent"); err == nil {
 		t.Fatal("torrent should be deleted from db")
 	}
 }

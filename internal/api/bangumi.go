@@ -8,8 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"gorm.io/gorm"
-
+	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 )
 
@@ -76,7 +75,7 @@ func (s *Server) handleGetAllBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
 		return
 	}
-	list, err := s.db.ListAllBangumiWithDetails(r.Context())
+	list, err := s.db.Bangumi.ListAllWithDetails(r.Context())
 	if err != nil {
 		slog.Error("[api] 获取番剧列表失败", "error", err)
 		writeError(w, http.StatusInternalServerError, "Failed to list bangumi", "获取番剧列表失败")
@@ -99,9 +98,9 @@ func (s *Server) handleGetBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
 		return
 	}
-	b, err := s.db.GetBangumiByIDUnscoped(r.Context(), id)
+	b, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Bangumi not found", "番剧不存在")
 			return
 		}
@@ -121,9 +120,9 @@ func (s *Server) handleUpdateBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
 		return
 	}
-	existing, err := s.db.GetBangumiByIDUnscoped(r.Context(), id)
+	existing, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Bangumi not found", "番剧不存在")
 			return
 		}
@@ -152,7 +151,7 @@ func (s *Server) handleUpdateBangumi(w http.ResponseWriter, r *http.Request) {
 		existing.PosterLink = body.PosterLink
 	}
 
-	if err := s.db.UpdateBangumi(existing); err != nil {
+	if err := s.db.Bangumi.Update(existing); err != nil {
 		slog.Error("[api] 更新番剧规则失败", "id", id, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to update bangumi", "更新番剧规则失败")
 		return
@@ -164,7 +163,7 @@ func (s *Server) deleteBangumiFilesIfRequested(ctx context.Context, r *http.Requ
 	if r.URL.Query().Get("file") != "true" || len(ids) == 0 {
 		return nil
 	}
-	torrents, err := s.db.ListTorrentsByBangumiIDs(ctx, ids)
+	torrents, err := s.db.Torrent.ListByBangumiIDs(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("list torrents for bangumi: %w", err)
 	}
@@ -198,7 +197,7 @@ func (s *Server) handleDeleteBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Failed to delete bangumi files", "删除关联文件失败")
 		return
 	}
-	if err := s.db.HardDeleteBangumi(r.Context(), id); err != nil {
+	if err := s.db.Bangumi.HardDelete(r.Context(), id); err != nil {
 		slog.Error("[api] 删除番剧规则失败", "id", id, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to delete bangumi", "删除番剧规则失败")
 		return
@@ -221,7 +220,7 @@ func (s *Server) handleDeleteBangumiMany(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotAcceptable, "Failed to delete bangumi files", "删除关联文件失败")
 		return
 	}
-	if err := s.db.HardDeleteBangumi(r.Context(), ids...); err != nil {
+	if err := s.db.Bangumi.HardDelete(r.Context(), ids...); err != nil {
 		slog.Error("[api] 批量删除番剧规则失败", "ids", ids, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to delete bangumi rules", "批量删除番剧规则失败")
 		return
@@ -244,7 +243,7 @@ func (s *Server) handleDisableBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Failed to delete bangumi files", "删除关联文件失败")
 		return
 	}
-	if err := s.db.DisableBangumi(r.Context(), id); err != nil {
+	if err := s.db.Bangumi.Disable(r.Context(), id); err != nil {
 		slog.Error("[api] 禁用番剧规则失败", "id", id, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to disable bangumi", "禁用番剧规则失败")
 		return
@@ -267,7 +266,7 @@ func (s *Server) handleDisableBangumiMany(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotAcceptable, "Failed to delete bangumi files", "删除关联文件失败")
 		return
 	}
-	if err := s.db.DisableBangumi(r.Context(), ids...); err != nil {
+	if err := s.db.Bangumi.Disable(r.Context(), ids...); err != nil {
 		slog.Error("[api] 批量禁用番剧规则失败", "ids", ids, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to disable bangumi rules", "批量禁用番剧规则失败")
 		return
@@ -285,8 +284,8 @@ func (s *Server) handleEnableBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
 		return
 	}
-	if err := s.db.EnableBangumi(r.Context(), id); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := s.db.Bangumi.Enable(r.Context(), id); err != nil {
+		if errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Bangumi not found", "番剧不存在")
 			return
 		}
@@ -302,7 +301,7 @@ func (s *Server) handleResetAllBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
 		return
 	}
-	if err := s.db.ResetAllBangumi(r.Context()); err != nil {
+	if err := s.db.Bangumi.ResetAll(r.Context()); err != nil {
 		slog.Error("[api] 重置所有番剧规则失败", "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to reset bangumi rules", "重置番剧规则失败")
 		return
@@ -320,7 +319,7 @@ func (s *Server) handleGetPoster(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	b, err := s.db.GetBangumiByIDUnscoped(r.Context(), id)
+	b, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), id)
 	if err != nil || b.PosterLink == "" {
 		http.NotFound(w, r)
 		return
@@ -342,7 +341,7 @@ func (s *Server) handleRefreshPosters(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Service not available", "海报服务未初始化")
 		return
 	}
-	list, err := s.db.ListBangumiWithDetails(r.Context())
+	list, err := s.db.Bangumi.ListWithDetails(r.Context())
 	if err != nil {
 		slog.Error("[api] 查询番剧列表失败", "error", err)
 		writeError(w, http.StatusInternalServerError, "Failed to list bangumi", "获取番剧列表失败")
@@ -361,7 +360,7 @@ func (s *Server) handleRefreshPosters(w http.ResponseWriter, r *http.Request) {
 				b.PosterLink = b.TmdbItem.PosterLink
 			}
 			if b.PosterLink != "" {
-				if err := s.db.UpdateBangumi(b); err != nil {
+				if err := s.db.Bangumi.Update(b); err != nil {
 					slog.Warn("[api] 回填番剧海报链接失败", "id", b.ID, "error", err)
 				}
 			}

@@ -59,7 +59,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			}
 
 			if !task.StartTime.IsZero() && time.Since(task.StartTime) > downloadTimeout {
-				_ = db.AddTorrentError(ctx, task.Torrent.Link)
+				_ = db.Torrent.AddError(ctx, task.Torrent.Link)
 				results[task] = taskrunner.PhaseResult{
 					Err: fmt.Errorf("download timeout after %s (duid=%s)", time.Since(task.StartTime).Round(time.Second), task.Torrent.DownloadUID),
 				}
@@ -70,7 +70,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			if info == nil {
 				task.RetryCount++
 				if task.RetryCount >= maxMissingMisses {
-					_ = db.AddTorrentError(ctx, task.Torrent.Link)
+					_ = db.Torrent.AddError(ctx, task.Torrent.Link)
 					results[task] = taskrunner.PhaseResult{
 						Err: fmt.Errorf("torrent missing from downloader after %d checks (duid=%s)", task.RetryCount, task.Torrent.DownloadUID),
 					}
@@ -89,7 +89,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			// 若下载器认定的主 Hash 与 Add 时记录的不同（如 qBittorrent Hybrid 种子取截断 v2），同步修正
 			if !strings.EqualFold(info.Hash, task.Torrent.DownloadUID) {
 				task.Torrent.DownloadUID = info.Hash
-				if err := db.AddTorrentDUID(ctx, task.Torrent.Link, info.Hash); err != nil {
+				if err := db.Torrent.AddDUID(ctx, task.Torrent.Link, info.Hash); err != nil {
 					results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("update torrent duid: %w", err)}
 					continue
 				}
@@ -101,7 +101,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			switch info.Status {
 			case model.DownloadStatusCompleted:
 				task.Torrent.Downloaded = model.DownloadDone
-				if err := db.AddTorrentDownload(ctx, task.Torrent.Link); err != nil {
+				if err := db.Torrent.AddDownload(ctx, task.Torrent.Link); err != nil {
 					results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("update torrent downloaded: %w", err)}
 					continue
 				}
@@ -111,7 +111,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 				results[task] = taskrunner.PhaseResult{} // 成功，推进到 PhaseRenaming
 
 			case model.DownloadStatusError:
-				_ = db.AddTorrentError(ctx, task.Torrent.Link)
+				_ = db.Torrent.AddError(ctx, task.Torrent.Link)
 				results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("download failed in downloader (duid=%s)", task.Torrent.DownloadUID)}
 
 			default:

@@ -104,12 +104,12 @@ func TestAddTorrent(t *testing.T) {
 
 	t.Run("BatchCreate", func(t *testing.T) {
 		for i := range torrents {
-			if err := db.CreateTorrent(ctx, &torrents[i]); err != nil {
+			if err := db.Torrent.Create(ctx, &torrents[i]); err != nil {
 				t.Fatalf("Failed to create torrent %d: %v", i, err)
 			}
 		}
 		var count int64
-		db.Model(&model.Torrent{}).Count(&count)
+		db.gorm.Model(&model.Torrent{}).Count(&count)
 		if count != int64(len(torrents)) {
 			t.Fatalf("Expected %d torrents in DB, got %d", len(torrents), count)
 		}
@@ -118,20 +118,20 @@ func TestAddTorrent(t *testing.T) {
 	t.Run("CreateDuplicate", func(t *testing.T) {
 		dup := torrents[0]
 		dup.Name = "This name should NOT overwrite"
-		if err := db.CreateTorrent(ctx, &dup); err != nil {
-			t.Fatalf("Duplicate CreateTorrent should not error, got: %v", err)
+		if err := db.Torrent.Create(ctx, &dup); err != nil {
+			t.Fatalf("Duplicate Torrent.Create should not error, got: %v", err)
 		}
 		var count int64
-		db.Model(&model.Torrent{}).Count(&count)
+		db.gorm.Model(&model.Torrent{}).Count(&count)
 		if count != int64(len(torrents)) {
 			t.Fatalf("After duplicate insert: expected %d torrents, got %d", len(torrents), count)
 		}
 	})
 
 	t.Run("GetByURL", func(t *testing.T) {
-		got, err := db.GetTorrentByURL(ctx, torrents[0].Link)
+		got, err := db.Torrent.GetByURL(ctx, torrents[0].Link)
 		if err != nil {
-			t.Fatalf("GetTorrentByURL failed: %v", err)
+			t.Fatalf("Torrent.GetByURL failed: %v", err)
 		}
 		if got.Name != torrents[0].Name {
 			t.Fatalf("Expected name %q, got %q", torrents[0].Name, got.Name)
@@ -140,12 +140,12 @@ func TestAddTorrent(t *testing.T) {
 
 	// AddDUID 同时将 Downloaded 置为 DownloadSending
 	t.Run("AddDUID", func(t *testing.T) {
-		if err := db.AddTorrentDUID(ctx, torrents[1].Link, testDUID); err != nil {
+		if err := db.Torrent.AddDUID(ctx, torrents[1].Link, testDUID); err != nil {
 			t.Fatalf("Failed to add torrent DUID: %v", err)
 		}
-		got, err := db.GetTorrentByURL(ctx, torrents[1].Link)
+		got, err := db.Torrent.GetByURL(ctx, torrents[1].Link)
 		if err != nil {
-			t.Fatalf("GetTorrentByURL failed: %v", err)
+			t.Fatalf("Torrent.GetByURL failed: %v", err)
 		}
 		if got.DownloadUID != testDUID {
 			t.Fatalf("Expected DownloadUID=%s, got %s", testDUID, got.DownloadUID)
@@ -156,9 +156,9 @@ func TestAddTorrent(t *testing.T) {
 	})
 
 	t.Run("GetByDUID", func(t *testing.T) {
-		got, err := db.GetTorrentByDownloadUID(ctx, testDUID)
+		got, err := db.Torrent.GetByDownloadUID(ctx, testDUID)
 		if err != nil {
-			t.Fatalf("GetTorrentByDownloadUID failed: %v", err)
+			t.Fatalf("Torrent.GetByDownloadUID failed: %v", err)
 		}
 		if got.Link != torrents[1].Link {
 			t.Fatalf("Expected link %q, got %q", torrents[1].Link, got.Link)
@@ -167,12 +167,12 @@ func TestAddTorrent(t *testing.T) {
 
 	// torrents[0].Renamed=false，标记下载完成后 FindUnrenamed 应能找到它
 	t.Run("MarkDownloaded", func(t *testing.T) {
-		if err := db.AddTorrentDownload(ctx, torrents[0].Link); err != nil {
+		if err := db.Torrent.AddDownload(ctx, torrents[0].Link); err != nil {
 			t.Fatalf("Failed to mark torrent as downloaded: %v", err)
 		}
-		got, err := db.GetTorrentByURL(ctx, torrents[0].Link)
+		got, err := db.Torrent.GetByURL(ctx, torrents[0].Link)
 		if err != nil {
-			t.Fatalf("GetTorrentByURL failed: %v", err)
+			t.Fatalf("Torrent.GetByURL failed: %v", err)
 		}
 		if got.Downloaded != model.DownloadDone {
 			t.Fatalf("Expected Downloaded=%d, got %d", model.DownloadDone, got.Downloaded)
@@ -180,9 +180,9 @@ func TestAddTorrent(t *testing.T) {
 	})
 
 	t.Run("FindUnrenamed", func(t *testing.T) {
-		results, err := db.FindUnrenamedTorrent(ctx)
+		results, err := db.Torrent.FindUnrenamed(ctx)
 		if err != nil {
-			t.Fatalf("FindUnrenamedTorrent failed: %v", err)
+			t.Fatalf("Torrent.FindUnrenamed failed: %v", err)
 		}
 		if len(results) != 1 {
 			t.Fatalf("Expected 1 unrenamed torrent, got %d", len(results))
@@ -193,12 +193,12 @@ func TestAddTorrent(t *testing.T) {
 	})
 
 	t.Run("MarkRenamed", func(t *testing.T) {
-		if err := db.TorrentRenamed(ctx, torrents[0].Link); err != nil {
+		if err := db.Torrent.MarkRenamed(ctx, torrents[0].Link); err != nil {
 			t.Fatalf("Failed to mark torrent as renamed: %v", err)
 		}
-		got, err := db.GetTorrentByURL(ctx, torrents[0].Link)
+		got, err := db.Torrent.GetByURL(ctx, torrents[0].Link)
 		if err != nil {
-			t.Fatalf("GetTorrentByURL failed: %v", err)
+			t.Fatalf("Torrent.GetByURL failed: %v", err)
 		}
 		if !got.Renamed {
 			t.Fatal("Expected Renamed=true")
@@ -206,12 +206,12 @@ func TestAddTorrent(t *testing.T) {
 	})
 
 	t.Run("MarkError", func(t *testing.T) {
-		if err := db.AddTorrentError(ctx, torrents[2].Link); err != nil {
-			t.Fatalf("AddTorrentError failed: %v", err)
+		if err := db.Torrent.AddError(ctx, torrents[2].Link); err != nil {
+			t.Fatalf("Torrent.AddError failed: %v", err)
 		}
-		got, err := db.GetTorrentByURL(ctx, torrents[2].Link)
+		got, err := db.Torrent.GetByURL(ctx, torrents[2].Link)
 		if err != nil {
-			t.Fatalf("GetTorrentByURL failed: %v", err)
+			t.Fatalf("Torrent.GetByURL failed: %v", err)
 		}
 		if got.Downloaded != model.DownloadError {
 			t.Fatalf("Expected Downloaded=%d (DownloadError), got %d", model.DownloadError, got.Downloaded)
@@ -225,9 +225,9 @@ func TestAddTorrent(t *testing.T) {
 			{Link: torrents[1].Link},                                         // 已存在
 			{Link: "https://mikanani.me/Download/new/new2.torrent"},           // 新的
 		}
-		newOnes, err := db.CheckNewTorrents(ctx, candidates)
+		newOnes, err := db.Torrent.CheckNew(ctx, candidates)
 		if err != nil {
-			t.Fatalf("CheckNewTorrents failed: %v", err)
+			t.Fatalf("Torrent.CheckNew failed: %v", err)
 		}
 		if len(newOnes) != 2 {
 			t.Fatalf("Expected 2 new torrents, got %d", len(newOnes))
@@ -235,30 +235,30 @@ func TestAddTorrent(t *testing.T) {
 	})
 
 	t.Run("Delete", func(t *testing.T) {
-		if err := db.DeleteTorrent(ctx, torrents[9].Link); err != nil {
+		if err := db.Torrent.Delete(ctx, torrents[9].Link); err != nil {
 			t.Fatalf("Failed to delete torrent: %v", err)
 		}
-		_, err := db.GetTorrentByURL(ctx, torrents[9].Link)
+		_, err := db.Torrent.GetByURL(ctx, torrents[9].Link)
 		if err == nil {
 			t.Fatal("Expected error when getting deleted torrent, got nil")
 		}
 	})
 
 	t.Run("DeleteByURL", func(t *testing.T) {
-		if err := db.DeleteTorrentByURL(ctx, torrents[8].Link); err != nil {
-			t.Fatalf("DeleteTorrentByURL failed: %v", err)
+		if err := db.Torrent.DeleteByURL(ctx, torrents[8].Link); err != nil {
+			t.Fatalf("Torrent.DeleteByURL failed: %v", err)
 		}
-		_, err := db.GetTorrentByURL(ctx, torrents[8].Link)
+		_, err := db.Torrent.GetByURL(ctx, torrents[8].Link)
 		if err == nil {
 			t.Fatal("Expected error when getting deleted torrent, got nil")
 		}
 	})
 
 	t.Run("DeleteByDUID", func(t *testing.T) {
-		if err := db.DeleteTorrentByDownloadUID(ctx, testDUID); err != nil {
-			t.Fatalf("DeleteTorrentByDownloadUID failed: %v", err)
+		if err := db.Torrent.DeleteByDownloadUID(ctx, testDUID); err != nil {
+			t.Fatalf("Torrent.DeleteByDownloadUID failed: %v", err)
 		}
-		_, err := db.GetTorrentByDownloadUID(ctx, testDUID)
+		_, err := db.Torrent.GetByDownloadUID(ctx, testDUID)
 		if err == nil {
 			t.Fatal("Expected error when getting deleted torrent, got nil")
 		}

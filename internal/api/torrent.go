@@ -8,8 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gorm.io/gorm"
-
+	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/refresh"
 	"goto-bangumi/internal/rss"
@@ -112,7 +111,7 @@ func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b := dtoToBangumi(body, true)
-	if err := s.db.CreateBangumi(b); err != nil {
+	if err := s.db.Bangumi.Create(b); err != nil {
 		slog.Error("[api] 收集旧番保存番剧失败", "title", b.OfficialTitle, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to save bangumi", "保存番剧规则失败")
 		return
@@ -124,7 +123,7 @@ func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Failed to fetch RSS torrents", "获取 RSS 种子失败")
 		return
 	}
-	newTorrents, err := s.db.CheckNewTorrents(r.Context(), torrents)
+	newTorrents, err := s.db.Torrent.CheckNew(r.Context(), torrents)
 	if err != nil {
 		slog.Error("[api] 收集旧番检查新种子失败", "error", err)
 		writeError(w, http.StatusInternalServerError, "Failed to check torrents", "检查新种子失败")
@@ -137,7 +136,7 @@ func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
 		}
 		t.BangumiID = b.ID
 		t.Bangumi = b
-		if err := s.db.CreateTorrent(r.Context(), t); err != nil {
+		if err := s.db.Torrent.Create(r.Context(), t); err != nil {
 			slog.Warn("[api] 保存种子失败", "link", t.Link, "error", err)
 			continue
 		}
@@ -176,7 +175,7 @@ func (s *Server) handleSubscribeRSS(w http.ResponseWriter, r *http.Request) {
 	if body.RSS.Parser != "" {
 		b.Parse = body.RSS.Parser
 	}
-	if err := s.db.CreateBangumi(b); err != nil {
+	if err := s.db.Bangumi.Create(b); err != nil {
 		slog.Error("[api] 订阅新番保存番剧失败", "title", b.OfficialTitle, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to save bangumi", "保存番剧规则失败")
 		return
@@ -194,9 +193,9 @@ func (s *Server) handleSubscribeRSS(w http.ResponseWriter, r *http.Request) {
 		parserName = "tmdb"
 	}
 
-	rssItem, err := s.db.GetRSSByURL(r.Context(), link)
+	rssItem, err := s.db.RSS.GetByURL(r.Context(), link)
 	if err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if !errors.Is(err, database.ErrNotFound) {
 			slog.Error("[api] 查询 RSS 失败", "url", link, "error", err)
 			writeError(w, http.StatusInternalServerError, "Failed to query RSS", "查询 RSS 失败")
 			return
@@ -210,14 +209,14 @@ func (s *Server) handleSubscribeRSS(w http.ResponseWriter, r *http.Request) {
 			ExcludeFilter: body.RSS.ExcludeFilter,
 			Enabled:       true,
 		}
-		if err := s.db.CreateRSS(r.Context(), rssItem); err != nil {
+		if err := s.db.RSS.Create(r.Context(), rssItem); err != nil {
 			slog.Error("[api] 保存 RSS 失败", "url", link, "error", err)
 			writeError(w, http.StatusNotAcceptable, "Failed to save RSS", "保存 RSS 失败")
 			return
 		}
 	} else if !rssItem.Enabled {
 		rssItem.Enabled = true
-		_ = s.db.SetRSSEnabled(r.Context(), rssItem.ID, true)
+		_ = s.db.RSS.SetEnabled(r.Context(), rssItem.ID, true)
 	}
 
 	if s.program != nil && s.program.IsRunning() {
@@ -258,9 +257,9 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
 		return
 	}
-	b, err := s.db.GetBangumiByIDUnscoped(r.Context(), bangumiID)
+	b, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), bangumiID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, database.ErrNotFound) {
 			writeJSON(w, http.StatusOK, []rssTorrentDTO{})
 			return
 		}
@@ -268,7 +267,7 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := s.db.ListTorrentsByBangumiIDs(r.Context(), []uint{bangumiID})
+	existing, err := s.db.Torrent.ListByBangumiIDs(r.Context(), []uint{bangumiID})
 	if err != nil {
 		slog.Error("[api] 查询番剧种子失败", "bangumi_id", bangumiID, "error", err)
 		writeError(w, http.StatusInternalServerError, "Failed to list torrents", "获取种子列表失败")
@@ -304,7 +303,7 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 					URL:      t.Link,
 					Homepage: t.Homepage,
 				}
-				if dbTorrent, err := s.db.GetTorrentByURL(r.Context(), t.Link); err == nil && dbTorrent != nil {
+				if dbTorrent, err := s.db.Torrent.GetByURL(r.Context(), t.Link); err == nil && dbTorrent != nil {
 					dto.Downloaded = dbTorrent.Downloaded != model.DownloadNone
 					dto.Renamed = dbTorrent.Renamed
 				}
@@ -335,9 +334,9 @@ func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
 		return
 	}
-	b, err := s.db.GetBangumiByIDUnscoped(r.Context(), bangumiID)
+	b, err := s.db.Bangumi.GetByIDUnscoped(r.Context(), bangumiID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusNotAcceptable, "Bangumi not found", "找不到对应的番剧")
 			return
 		}
@@ -364,7 +363,7 @@ func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
 		Bangumi:    b,
 		Downloaded: model.DownloadNone,
 	}
-	if err := s.db.CreateTorrent(r.Context(), torrent); err != nil {
+	if err := s.db.Torrent.Create(r.Context(), torrent); err != nil {
 		slog.Error("[api] 创建手动下载种子记录失败", "link", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to save torrent", "保存种子记录失败")
 		return
@@ -389,9 +388,9 @@ func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := s.db.GetTorrentByURL(r.Context(), link)
+	existing, err := s.db.Torrent.GetByURL(r.Context(), link)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusNotAcceptable, "Torrent not found", "找不到该种子记录")
 			return
 		}
@@ -403,7 +402,7 @@ func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("[api] 从下载器删除种子失败，仍继续删除数据库记录", "duid", existing.DownloadUID, "error", err)
 		}
 	}
-	if err := s.db.DeleteTorrentByURL(r.Context(), link); err != nil {
+	if err := s.db.Torrent.DeleteByURL(r.Context(), link); err != nil {
 		slog.Error("[api] 删除种子记录失败", "link", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to delete torrent", "删除种子失败")
 		return
@@ -429,9 +428,9 @@ func (s *Server) handleDisableTorrent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	t, err := s.db.GetTorrentByURL(r.Context(), link)
+	t, err := s.db.Torrent.GetByURL(r.Context(), link)
 	if err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if !errors.Is(err, database.ErrNotFound) {
 			writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
 			return
 		}
@@ -448,7 +447,7 @@ func (s *Server) handleDisableTorrent(w http.ResponseWriter, r *http.Request) {
 	t.Downloaded = model.DownloadDone
 	t.Renamed = true
 
-	if err := s.db.UpdateTorrent(r.Context(), t); err != nil {
+	if err := s.db.Torrent.Update(r.Context(), t); err != nil {
 		slog.Error("[api] 禁用种子失败", "link", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to disable torrent", "禁用种子失败")
 		return

@@ -35,7 +35,7 @@ func TestFindNewBangumi_NormalFlow(t *testing.T) {
 	time.Sleep(1 * time.Second)
 
 	// 验证创建的番剧
-	finalBangumis, err := db.ListBangumi()
+	finalBangumis, err := db.Bangumi.List()
 	if err != nil {
 		t.Fatalf("查询番剧列表失败: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestGetTorrents_WithExisting(t *testing.T) {
 
 	// 将第一个种子标记为已下载
 	firstTorrents[0].Downloaded = model.DownloadSending
-	db.CreateTorrent(ctx, firstTorrents[0])
+	db.Torrent.Create(ctx, firstTorrents[0])
 
 	// 第二次获取，应该少一个
 	secondTorrents := r.getTorrents(ctx, rssURL)
@@ -174,7 +174,7 @@ func TestRefreshRSS(t *testing.T) {
 		Enabled:       true,
 		ExcludeFilter: "合集",
 	}
-	if err := db.CreateRSS(ctx, rssItem); err != nil {
+	if err := db.RSS.Create(ctx, rssItem); err != nil {
 		t.Fatalf("创建 RSS 失败: %v", err)
 	}
 
@@ -184,7 +184,7 @@ func TestRefreshRSS(t *testing.T) {
 	r.FindNewBangumi(ctx, rssItem)
 
 	// 验证 bangumi 已创建
-	bangumis, err := db.ListBangumi()
+	bangumis, err := db.Bangumi.List()
 	if err != nil {
 		t.Fatalf("查询番剧列表失败: %v", err)
 	}
@@ -216,8 +216,8 @@ func TestRefreshRSS(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 
 	// 检查入库的种子数量（应该是 12，排除了 1 条合集）
-	var torrents []*model.Torrent
-	if err := db.Find(&torrents).Error; err != nil {
+	torrents, err := db.Torrent.List(ctx)
+	if err != nil {
 		t.Fatalf("查询种子列表失败: %v", err)
 	}
 
@@ -258,7 +258,7 @@ func TestFindNewBangumi_FilterDirection(t *testing.T) {
 			ExcludeFilter: "不存在的排除关键字",
 		})
 
-		bangumis, err := db.ListBangumi()
+		bangumis, err := db.Bangumi.List()
 		if err != nil {
 			t.Fatalf("查询番剧列表失败: %v", err)
 		}
@@ -283,7 +283,7 @@ func TestFindNewBangumi_FilterDirection(t *testing.T) {
 			IncludeFilter: "不存在的包含关键字",
 		})
 
-		bangumis, err := db.ListBangumi()
+		bangumis, err := db.Bangumi.List()
 		if err != nil {
 			t.Fatalf("查询番剧列表失败: %v", err)
 		}

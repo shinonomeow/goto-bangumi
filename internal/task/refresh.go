@@ -57,7 +57,7 @@ func (t *RSSRefreshTask) Enable() bool {
 // Run 执行 RSS 刷新
 func (t *RSSRefreshTask) Run(ctx context.Context) error {
 	// 获取所有启用的 RSS 源
-	rssList, err := t.db.ListActiveRSS(ctx)
+	rssList, err := t.db.RSS.ListActive(ctx)
 	if err != nil {
 		return fmt.Errorf("[RSS task] 获取 RSS 列表失败: %w", err)
 	}

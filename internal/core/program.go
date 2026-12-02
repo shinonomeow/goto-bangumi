@@ -157,7 +157,7 @@ func (p *Program) RefreshAllRSS(ctx context.Context) error {
 	if rt == nil || rt.refresher == nil || rt.runner == nil {
 		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
 	}
-	rssList, err := p.db.ListActiveRSS(ctx)
+	rssList, err := p.db.RSS.ListActive(ctx)
 	if err != nil {
 		return fmt.Errorf("[program] 获取活跃 RSS 列表失败: %w", err)
 	}

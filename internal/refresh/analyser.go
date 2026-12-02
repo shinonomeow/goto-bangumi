@@ -147,7 +147,7 @@ func (r *Refresher) createBangumi(ctx context.Context, torrent *model.Torrent, r
 		// }
 		// 对 bangumi 进行处理，要看看有没有相同的 bangumi 项
 		// 有相同的就只更新metadata
-		if err := r.db.CreateBangumi(bangumi); err != nil {
+		if err := r.db.Bangumi.Create(bangumi); err != nil {
 			slog.Error("[createBangumi] 创建番剧失败", "种子名称", torrent.Name, "error", err)
 		}
 	}

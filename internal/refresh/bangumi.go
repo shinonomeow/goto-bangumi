@@ -5,8 +5,6 @@ import (
 	"errors"
 	"log/slog"
 
-	"gorm.io/gorm"
-
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
@@ -36,7 +34,7 @@ func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torren
 		return nil
 	}
 	slog.Debug("[getTorrents]从 RSS 获取种子列表", "URL", url, "数量", len(torrents))
-	newTorrents, err := r.db.CheckNewTorrents(ctx, torrents)
+	newTorrents, err := r.db.Torrent.CheckNew(ctx, torrents)
 	if err != nil {
 		slog.Error("[getTorrents]检查新种子失败", "URL", url, "error", err)
 		return nil
@@ -57,10 +55,10 @@ func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) 
 		// 突然想起来, possess title 后,名字会和 torrent 里面的差很多,这时就会导致不停的创建
 		// 这就是之前 AB 会导致不停的创建的原因, 新在已经解决了
 		// 解决方案是对 torrent name 在 get 的时候就处理名字
-		_, err := r.db.GetBangumiParseByTitle(ctx, t.Name)
+		_, err := r.db.Bangumi.GetByParseTitle(ctx, t.Name)
 		// 没有找到, 说明是新的番剧
 		// 先过一下基础 filter
-		if err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
+		if err != nil && errors.Is(err, database.ErrNotFound) {
 			slog.Debug("[FindNewBangumi]没有找到番剧信息，可能是新的番剧", "种子名称", t.Name, "error", err)
 			if FilterTorrent(t, rssItem.IncludeFilter, rssItem.ExcludeFilter) {
 				// 要进行一个去重, 一些torrent 是没必要都解析的
@@ -77,14 +75,14 @@ func (r *Refresher) RefreshRSS(ctx context.Context, url string, runner *taskrunn
 	torrents := r.getTorrents(ctx, url)
 	slog.Debug("[RefreshRSS]获取种子列表", "数量", len(torrents))
 	for _, t := range torrents {
-		metaData, err := r.db.GetBangumiParseByTitle(ctx, t.Name)
+		metaData, err := r.db.Bangumi.GetByParseTitle(ctx, t.Name)
 		slog.Debug("[RefreshRSS]检查番剧信息", "种子名称", t.Name, "error", err)
 		if err != nil {
 			continue
 		}
 		if FilterTorrent(t, metaData.IncludeFilter, metaData.ExcludeFilter) {
 			t.Bangumi = metaData
-			_ = r.db.CreateTorrent(ctx, t)
+			_ = r.db.Torrent.Create(ctx, t)
 			runner.Submit(model.NewAddTask(t, t.Bangumi))
 		}
 	}

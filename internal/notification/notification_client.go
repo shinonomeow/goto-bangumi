@@ -2,6 +2,7 @@ package notification
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"goto-bangumi/internal/model"
@@ -44,5 +45,24 @@ func (c *Client) Send(ctx context.Context, message *Message) {
 
 	if err := c.notifier.Send(ctx, message); err != nil {
 		slog.Error("[Notification] Send failed", "error", err)
+	}
+}
+
+// SendTest 使用传入的通知配置即时发送一条测试通知并返回错误结果。
+func SendTest(ctx context.Context, config *model.NotificationConfig) error {
+	if config == nil {
+		return fmt.Errorf("notification config is nil")
+	}
+	switch config.Type {
+	case "telegram":
+		notifier, err := NewTelegramNotifier(config)
+		if err != nil {
+			return err
+		}
+		return notifier.Send(ctx, &Message{
+			Text: "Goto Bangumi: 测试通知发送成功 / Test notification sent successfully",
+		})
+	default:
+		return fmt.Errorf("unsupported notification type: %s", config.Type)
 	}
 }

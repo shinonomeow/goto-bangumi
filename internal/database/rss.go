@@ -63,3 +63,21 @@ func (db *DB) SetRSSEnabled(ctx context.Context, id uint, enabled bool) error {
 		Where("id = ?", id).
 		Update("enabled", enabled).Error
 }
+
+// DeleteRSSMany 批量删除指定 ID 列表的 RSS 项
+func (db *DB) DeleteRSSMany(ctx context.Context, ids []uint) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return db.WithContext(ctx).Delete(&model.RSSItem{}, ids).Error
+}
+
+// SetRSSEnabledMany 批量设置指定 ID 列表的 RSS 项启用状态
+func (db *DB) SetRSSEnabledMany(ctx context.Context, ids []uint, enabled bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return db.WithContext(ctx).Model(&model.RSSItem{}).
+		Where("id IN ?", ids).
+		Update("enabled", enabled).Error
+}

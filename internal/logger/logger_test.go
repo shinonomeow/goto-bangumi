@@ -15,6 +15,7 @@ func resetState(t *testing.T) {
 	origDefault := slog.Default()
 	t.Cleanup(func() {
 		Close()
+		handler = nil
 		slog.SetDefault(origDefault)
 		Logger = nil
 		logLevel.Set(slog.LevelInfo)
@@ -80,5 +81,50 @@ func TestInit_OutputFormat(t *testing.T) {
 	}
 	if !strings.HasSuffix(out, "\n") {
 		t.Errorf("output should end with newline: %q", out)
+	}
+}
+
+func TestReadAndClearLog(t *testing.T) {
+	resetState(t)
+
+	// 初始化前日志文件不存在，应返回空字符串且无报错
+	content, err := ReadLog()
+	if err != nil {
+		t.Fatalf("ReadLog before Init error = %v", err)
+	}
+	if content != "" {
+		t.Fatalf("ReadLog before Init = %q, want empty", content)
+	}
+
+	Init()
+	Logger.Info("第一条测试日志")
+
+	content, err = ReadLog()
+	if err != nil {
+		t.Fatalf("ReadLog error = %v", err)
+	}
+	if !strings.Contains(content, "第一条测试日志") {
+		t.Fatalf("ReadLog = %q, want containing 第一条测试日志", content)
+	}
+
+	if err := ClearLog(); err != nil {
+		t.Fatalf("ClearLog error = %v", err)
+	}
+	content, err = ReadLog()
+	if err != nil {
+		t.Fatalf("ReadLog after ClearLog error = %v", err)
+	}
+	if content != "" {
+		t.Fatalf("ReadLog after ClearLog = %q, want empty", content)
+	}
+
+	// 清空后继续写入应自动重新打开文件
+	Logger.Info("清空后的新日志")
+	content, err = ReadLog()
+	if err != nil {
+		t.Fatalf("ReadLog after rewrite error = %v", err)
+	}
+	if !strings.Contains(content, "清空后的新日志") {
+		t.Fatalf("ReadLog after rewrite = %q, want containing 清空后的新日志", content)
 	}
 }

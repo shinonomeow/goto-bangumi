@@ -3,6 +3,7 @@ package conf
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,8 +40,13 @@ func TestInitCreatesTomlConfig(t *testing.T) {
 		t.Fatalf("Init() error = %v", err)
 	}
 
-	if Get() == nil {
+	got := Get()
+	if got == nil {
 		t.Fatal("Get() returned nil after Init()")
+	}
+	wantFilter := []string{"720", `\d+-\d`}
+	if !slices.Equal(got.Parser.Filter, wantFilter) {
+		t.Fatalf("Parser.Filter = %#v, want %#v", got.Parser.Filter, wantFilter)
 	}
 
 	content := readConfigFile(t, path)
@@ -49,6 +55,30 @@ func TestInitCreatesTomlConfig(t *testing.T) {
 	}
 	if !strings.Contains(content, "rss_time = ") {
 		t.Fatalf("generated config did not backfill defaults: %s", content)
+	}
+	if !strings.Contains(content, `filter = ["720", "\\d+-\\d"]`) {
+		t.Fatalf("generated config did not backfill default filter: %s", content)
+	}
+}
+
+func TestInitPreservesEmptyFilter(t *testing.T) {
+	path := useTempConfig(t)
+
+	data := []byte("[parser]\nfilter = []\n")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("WriteFile(%q) error = %v", path, err)
+	}
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() error = %v", err)
+	}
+
+	got := Get()
+	if got == nil {
+		t.Fatal("Get() returned nil after Init()")
+	}
+	if len(got.Parser.Filter) != 0 {
+		t.Fatalf("Parser.Filter = %#v, want empty slice", got.Parser.Filter)
 	}
 }
 

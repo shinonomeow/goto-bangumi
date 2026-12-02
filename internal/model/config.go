@@ -28,7 +28,7 @@ type DownloaderConfig struct {
 
 type RssParserConfig struct {
 	Enable         bool     `toml:"enable" env:"ENABLE" env-default:"true"`
-	Filter         []string `toml:"filter"`
+	Filter         []string `toml:"filter" env:"FILTER" env-default:"720,\\d+-\\d"`
 	Include        []string `toml:"include"`
 	Language       string   `toml:"language" env:"LANGUAGE" env-default:"zh"`
 	MikanCustomURL string   `toml:"mikan_custom_url" env:"MIKAN_CUSTOM_URL" env-default:"mikanani.me"`

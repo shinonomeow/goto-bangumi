@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 
 	"github.com/BurntSushi/toml"
 	"github.com/ilyakaznacheev/cleanenv"
@@ -14,6 +16,7 @@ import (
 )
 
 var (
+	mu         sync.RWMutex
 	cfg        *model.Config
 	configDir  = "./config"
 	configFile = "config.toml"
@@ -23,6 +26,9 @@ var (
 // Init loads config from TOML file, fills defaults from env-default tags
 // and environment variables, then writes the complete config back to TOML.
 func Init() error {
+	mu.Lock()
+	defer mu.Unlock()
+
 	loaded := &model.Config{}
 	if err := cleanenv.ReadConfig(configPath, loaded); err != nil {
 		// 判断是否是文件不存在错误，如果是则创建一个空的配置文件
@@ -48,13 +54,28 @@ func Init() error {
 	return save(cfg)
 }
 
-// Get returns the global config.
+// Get returns a snapshot copy of the global config.
 func Get() *model.Config {
-	return cfg
+	mu.RLock()
+	defer mu.RUnlock()
+
+	if cfg == nil {
+		return nil
+	}
+	cp := *cfg
+	cp.Parser.Filter = slices.Clone(cfg.Parser.Filter)
+	cp.Parser.Include = slices.Clone(cfg.Parser.Include)
+	return &cp
 }
 
 // Update applies a mutation to the config and persists it.
 func Update(fn func(*model.Config)) error {
+	mu.Lock()
+	defer mu.Unlock()
+
+	if cfg == nil {
+		cfg = &model.Config{}
+	}
 	fn(cfg)
 	return save(cfg)
 }

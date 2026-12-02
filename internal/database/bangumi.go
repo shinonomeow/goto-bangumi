@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 
@@ -106,4 +107,84 @@ func (db *DB) ListBangumi() ([]*model.Bangumi, error) {
 	var bangumis []*model.Bangumi
 	err := db.Find(&bangumis).Error
 	return bangumis, err
+}
+
+// ListAllBangumiWithDetails 获取所有番剧（含已禁用的软删除记录）及其关联信息
+func (db *DB) ListAllBangumiWithDetails(ctx context.Context) ([]*model.Bangumi, error) {
+	var bangumis []*model.Bangumi
+	err := db.WithContext(ctx).Unscoped().
+		Preload("TmdbItem").
+		Preload("MikanItem").
+		Preload("EpisodeMetadata").
+		Find(&bangumis).Error
+	return bangumis, err
+}
+
+// GetBangumiByIDUnscoped 根据 ID 获取番剧（包含已禁用的软删除记录）及其关联信息
+func (db *DB) GetBangumiByIDUnscoped(ctx context.Context, id uint) (*model.Bangumi, error) {
+	var bangumi model.Bangumi
+	err := db.WithContext(ctx).Unscoped().
+		Preload("TmdbItem").
+		Preload("MikanItem").
+		Preload("EpisodeMetadata").
+		First(&bangumi, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &bangumi, nil
+}
+
+// DisableBangumi 禁用（软删除）指定 ID 的番剧规则
+func (db *DB) DisableBangumi(ctx context.Context, ids ...uint) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return db.WithContext(ctx).Delete(&model.Bangumi{}, ids).Error
+}
+
+// EnableBangumi 启用（恢复软删除）指定 ID 的番剧规则
+func (db *DB) EnableBangumi(ctx context.Context, id uint) error {
+	res := db.WithContext(ctx).Unscoped().Model(&model.Bangumi{}).
+		Where("id = ?", id).
+		Update("deleted_at", nil)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+// HardDeleteBangumi 彻底删除指定 ID 的番剧规则及其解析元数据
+func (db *DB) HardDeleteBangumi(ctx context.Context, ids ...uint) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("bangumi_id IN ?", ids).Delete(&model.EpisodeMetadata{}).Error; err != nil {
+			return err
+		}
+		return tx.Unscoped().Delete(&model.Bangumi{}, ids).Error
+	})
+}
+
+// ResetAllBangumi 清空所有番剧规则及其解析元数据
+func (db *DB) ResetAllBangumi(ctx context.Context) error {
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&model.EpisodeMetadata{}).Error; err != nil {
+			return err
+		}
+		return tx.Unscoped().Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&model.Bangumi{}).Error
+	})
+}
+
+// ListTorrentsByBangumiIDs 根据番剧 ID 列表获取关联的所有种子记录
+func (db *DB) ListTorrentsByBangumiIDs(ctx context.Context, ids []uint) ([]*model.Torrent, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var torrents []*model.Torrent
+	err := db.WithContext(ctx).Where("bangumi_id IN ?", ids).Find(&torrents).Error
+	return torrents, err
 }

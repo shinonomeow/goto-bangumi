@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/download"
@@ -24,41 +26,95 @@ import (
 	"goto-bangumi/internal/taskrunner/handlers"
 )
 
-const defaultShutdownTimeout = 15 * time.Second
+const (
+	defaultShutdownTimeout   = 15 * time.Second
+	defaultCheckRetryInitial = 5 * time.Second
+	defaultCheckRetryMax     = 30 * time.Second
+)
+
+type cmdKind int
+
+const (
+	cmdStart cmdKind = iota
+	cmdStop
+	cmdReload
+)
+
+type programCmd struct {
+	kind  cmdKind
+	reply chan error
+}
 
 // Program 管理可热重载的后台运行代次（下载器、任务执行器、定时调度器）。
 // 配置、日志、数据库与 HTTP 服务作为常驻资源由调用方统一管理生命周期。
 type Program struct {
-	db         *database.DB
-	reloadCh   chan chan error
-	stopped    chan struct{}
-	loadConfig func() *model.Config
+	db                *database.DB
+	cmdCh             chan programCmd
+	stopped           chan struct{}
+	running           atomic.Bool
+	rtMu              sync.RWMutex
+	active            *runtime
+	loadConfig        func() *model.Config
+	initDownloader    func(*model.DownloaderConfig) (*download.DownloadClient, error)
+	checkRetryInitial time.Duration
+	checkRetryMax     time.Duration
 }
 
 // runtime 表示基于某一版配置构建的单代后台实例。
 type runtime struct {
 	downloader *download.DownloadClient
 	runner     *taskrunner.TaskRunner
+	refresher  *refresh.Refresher
 	scheduler  *scheduler.Scheduler
 }
 
 // NewProgram 创建后台运行管理器，复用外部常驻的数据库连接。
 func NewProgram(db *database.DB) *Program {
 	return &Program{
-		db:         db,
-		reloadCh:   make(chan chan error),
-		stopped:    make(chan struct{}),
-		loadConfig: conf.Get,
+		db:                db,
+		cmdCh:             make(chan programCmd),
+		stopped:           make(chan struct{}),
+		loadConfig:        conf.Get,
+		initDownloader:    defaultInitDownloader,
+		checkRetryInitial: defaultCheckRetryInitial,
+		checkRetryMax:     defaultCheckRetryMax,
 	}
+}
+
+func defaultInitDownloader(cfg *model.DownloaderConfig) (*download.DownloadClient, error) {
+	dl := download.NewDownloadClient()
+	if err := dl.Init(cfg); err != nil {
+		return nil, err
+	}
+	return dl, nil
+}
+
+// IsRunning 返回后台运行实例当前是否处于运行状态。
+func (p *Program) IsRunning() bool {
+	return p.running.Load()
+}
+
+// Start 启动或恢复后台运行实例；若已在运行则直接返回 nil。
+func (p *Program) Start(ctx context.Context) error {
+	return p.sendCmd(ctx, cmdStart)
+}
+
+// Stop 暂停并释放当前后台运行实例（不退出主进程，保持 WebUI 可用）。
+func (p *Program) Stop(ctx context.Context) error {
+	return p.sendCmd(ctx, cmdStop)
 }
 
 // Reload 触发后台热重载：先停止当前后台代次并释放旧连接，再用最新配置重建并启动新代次。
 func (p *Program) Reload(ctx context.Context) error {
+	return p.sendCmd(ctx, cmdReload)
+}
+
+func (p *Program) sendCmd(ctx context.Context, kind cmdKind) error {
 	reply := make(chan error, 1)
 	select {
-	case p.reloadCh <- reply:
+	case p.cmdCh <- programCmd{kind: kind, reply: reply}:
 	case <-p.stopped:
-		return errors.New("[program] 程序已停止，无法重载")
+		return errors.New("[program] 程序已停止，无法执行操作")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -67,15 +123,105 @@ func (p *Program) Reload(ctx context.Context) error {
 	case err := <-reply:
 		return err
 	case <-p.stopped:
-		return errors.New("[program] 程序已停止，重载中止")
+		return errors.New("[program] 程序已停止，操作中止")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-// Run 阻塞管理后台运行代次的启动、热重载与优雅退出，直到 ctx 被取消且当前代次安全停止。
+func (p *Program) currentRuntime() *runtime {
+	p.rtMu.RLock()
+	defer p.rtMu.RUnlock()
+	return p.active
+}
+
+func (p *Program) setActiveRuntime(rt *runtime) {
+	p.rtMu.Lock()
+	p.active = rt
+	p.rtMu.Unlock()
+	p.running.Store(rt != nil)
+}
+
+// CheckDownloader 检查当前运行代次的下载器连通性。
+func (p *Program) CheckDownloader(ctx context.Context) error {
+	rt := p.currentRuntime()
+	if rt == nil || rt.downloader == nil {
+		return errors.New("[program] 下载器未初始化或后台服务未运行")
+	}
+	return rt.downloader.CheckConnection(ctx)
+}
+
+// RefreshAllRSS 立即使用当前运行代次刷新所有启用的 RSS 订阅。
+func (p *Program) RefreshAllRSS(ctx context.Context) error {
+	rt := p.currentRuntime()
+	if rt == nil || rt.refresher == nil || rt.runner == nil {
+		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
+	}
+	rssList, err := p.db.ListActiveRSS(ctx)
+	if err != nil {
+		return fmt.Errorf("[program] 获取活跃 RSS 列表失败: %w", err)
+	}
+	for _, item := range rssList {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rt.refresher.FindNewBangumi(ctx, item)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rt.refresher.RefreshRSS(ctx, item.Link, rt.runner)
+	}
+	return nil
+}
+
+// RefreshRSS 立即使用当前运行代次刷新单个 RSS 订阅。
+func (p *Program) RefreshRSS(ctx context.Context, item *model.RSSItem) error {
+	if item == nil {
+		return errors.New("[program] RSS 项为空")
+	}
+	rt := p.currentRuntime()
+	if rt == nil || rt.refresher == nil || rt.runner == nil {
+		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
+	}
+	rt.refresher.FindNewBangumi(ctx, item)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	rt.refresher.RefreshRSS(ctx, item.Link, rt.runner)
+	return nil
+}
+
+// DeleteDownloads 调用当前运行代次的下载器删除指定 hash 列表对应的任务/文件。
+func (p *Program) DeleteDownloads(ctx context.Context, hashes []string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	rt := p.currentRuntime()
+	if rt == nil || rt.downloader == nil {
+		return errors.New("[program] 下载器未初始化或后台服务未运行")
+	}
+	return rt.downloader.Delete(ctx, hashes)
+}
+
+// SubmitDownload 向当前运行代次的任务执行器提交单个种子下载任务。
+func (p *Program) SubmitDownload(_ context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error {
+	if torrent == nil {
+		return errors.New("[program] 种子为空")
+	}
+	rt := p.currentRuntime()
+	if rt == nil || rt.runner == nil {
+		return errors.New("[program] 后台服务未运行，无法提交下载任务")
+	}
+	rt.runner.Submit(model.NewAddTask(torrent, bangumi))
+	return nil
+}
+
+// Run 阻塞管理后台运行代次的启动、暂停、热重载与优雅退出，直到 ctx 被取消且当前代次安全停止。
 func (p *Program) Run(ctx context.Context) error {
-	defer close(p.stopped)
+	defer func() {
+		p.setActiveRuntime(nil)
+		close(p.stopped)
+	}()
 
 	var pendingReply chan error
 	sendReply := func(err error) {
@@ -85,44 +231,204 @@ func (p *Program) Run(ctx context.Context) error {
 		}
 	}
 
+	shouldRun := true
 	for {
-		rt, err := p.buildRuntime(p.loadConfig())
-		sendReply(err)
-		if err != nil {
-			// 配置加载或模块初始化失败时不退出进程，保留 WebUI 供用户修正配置后再次重载
-			slog.Error("[program] 初始化后台运行实例失败，等待配置重载", "error", err)
+		if !shouldRun {
 			select {
 			case <-ctx.Done():
 				return nil
-			case reply := <-p.reloadCh:
-				pendingReply = reply
-				continue
+			case cmd := <-p.cmdCh:
+				switch cmd.kind {
+				case cmdStop:
+					cmd.reply <- nil
+				case cmdStart, cmdReload:
+					pendingReply = cmd.reply
+					shouldRun = true
+				}
 			}
+			continue
 		}
 
+		rt, err := p.buildRuntime(p.loadConfig())
+		if err != nil {
+			sendReply(err)
+			// 配置加载或模块初始化失败时不退出进程，保留 WebUI 供用户修正配置后再次重载
+			slog.Error("[program] 初始化后台运行实例失败，等待配置重载", "error", err)
+			shouldRun = false
+			continue
+		}
+
+		// 启动后台任务前先强制检查下载器：
+		// - 鉴权/配置错误立即停止重试并停留在暂停态，保留 WebUI 供用户修正配置
+		// - 网络错误自动退避重试，期间仍响应 Stop / Reload / 进程退出
+		ready, nextRun, nextPending, exited := p.waitDownloaderReady(ctx, rt, &pendingReply)
+		if exited {
+			slog.Info("程序已停止")
+			return nil
+		}
+		if !ready {
+			shouldRun = nextRun
+			if nextPending != nil {
+				pendingReply = nextPending
+			}
+			continue
+		}
+
+		p.setActiveRuntime(rt)
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan error, 1)
 		go func() {
 			done <- rt.run(runCtx)
 		}()
+		sendReply(nil)
 
-		select {
-		case <-ctx.Done():
+		stopCurrent := func() error {
+			p.setActiveRuntime(nil)
 			cancel()
 			runErr := <-done
 			closeErr := rt.close()
-			slog.Info("程序已停止")
 			return errors.Join(runErr, closeErr)
-		case reply := <-p.reloadCh:
-			slog.Info("[program] 收到热重载请求，正在停止旧后台实例...")
-			cancel()
-			if err := <-done; err != nil {
-				slog.Error("[program] 停止旧后台实例超时或失败", "error", err)
+		}
+
+		// 运行态事件循环：处理 Start（幂等）/ Stop（暂停）/ Reload（重建）/ 进程退出
+		for {
+			select {
+			case <-ctx.Done():
+				stopErr := stopCurrent()
+				slog.Info("程序已停止")
+				return stopErr
+			case cmd := <-p.cmdCh:
+				switch cmd.kind {
+				case cmdStart:
+					cmd.reply <- nil
+				case cmdStop:
+					slog.Info("[program] 收到暂停请求，正在停止后台实例...")
+					stopErr := stopCurrent()
+					if stopErr != nil {
+						slog.Error("[program] 暂停后台实例失败", "error", stopErr)
+					}
+					cmd.reply <- stopErr
+					shouldRun = false
+					goto nextCycle
+				case cmdReload:
+					slog.Info("[program] 收到热重载请求，正在停止旧后台实例...")
+					if stopErr := stopCurrent(); stopErr != nil {
+						slog.Error("[program] 停止或释放旧后台实例失败", "error", stopErr)
+					}
+					pendingReply = cmd.reply
+					shouldRun = true
+					goto nextCycle
+				}
 			}
-			if err := rt.close(); err != nil {
-				slog.Error("[program] 释放旧后台资源失败", "error", err)
+		}
+	nextCycle:
+	}
+}
+
+// waitDownloaderReady 在后台实例正式激活前执行下载器连通性检查：
+// 仅在检查通过后返回 ready=true；遇到不可重试错误（如 API key 无效、路径异常）直接放弃；
+// 遇到网络错误按指数退避自动重试，并在检查与等待期间持续响应 Stop / Reload / 退出信号。
+func (p *Program) waitDownloaderReady(
+	ctx context.Context,
+	rt *runtime,
+	pendingReply *chan error,
+) (ready bool, shouldRun bool, nextPending chan error, exited bool) {
+	replyPending := func(err error) {
+		if *pendingReply != nil {
+			*pendingReply <- err
+			*pendingReply = nil
+		}
+	}
+	closeRT := func() {
+		if err := rt.close(); err != nil {
+			slog.Error("[program] 释放待启动后台实例失败", "error", err)
+		}
+	}
+
+	initialDelay := p.checkRetryInitial
+	if initialDelay <= 0 {
+		initialDelay = defaultCheckRetryInitial
+	}
+	maxDelay := p.checkRetryMax
+	if maxDelay <= 0 {
+		maxDelay = defaultCheckRetryMax
+	}
+	retryDelay := initialDelay
+
+	for {
+		checkCtx, checkCancel := context.WithCancel(ctx)
+		checkDone := make(chan error, 1)
+		go func() {
+			checkDone <- rt.downloader.CheckConnection(checkCtx)
+		}()
+
+		var checkErr error
+		select {
+		case checkErr = <-checkDone:
+			checkCancel()
+		case <-ctx.Done():
+			checkCancel()
+			<-checkDone
+			replyPending(ctx.Err())
+			closeRT()
+			return false, false, nil, true
+		case cmd := <-p.cmdCh:
+			checkCancel()
+			<-checkDone
+			closeRT()
+			switch cmd.kind {
+			case cmdStop:
+				replyPending(errors.New("[program] 启动被暂停指令中止"))
+				cmd.reply <- nil
+				return false, false, nil, false
+			case cmdReload:
+				replyPending(errors.New("[program] 启动被重载指令中止"))
+				return false, true, cmd.reply, false
+			default: // cmdStart
+				replyPending(errors.New("[program] 启动被新的启动指令替代"))
+				return false, true, cmd.reply, false
 			}
-			pendingReply = reply
+		}
+
+		if checkErr == nil {
+			return true, true, nil, false
+		}
+
+		if !apperrors.IsNetworkError(checkErr) {
+			// API key 无效、SavePath 非法等非网络错误不重试，保留 WebUI 供用户修正配置后重载
+			slog.Error("[program] 下载器检查失败，停止自动重试", "error", checkErr)
+			replyPending(checkErr)
+			closeRT()
+			return false, false, nil, false
+		}
+
+		// 网络错误：自动退避重试；若本次由手动 Start/Reload 触发，先回复错误避免接口长时间阻塞
+		slog.Warn("[program] 下载器网络不可达，稍后自动重试", "retryIn", retryDelay, "error", checkErr)
+		replyPending(checkErr)
+
+		timer := time.NewTimer(retryDelay)
+		select {
+		case <-timer.C:
+			retryDelay = min(retryDelay*2, maxDelay)
+		case <-ctx.Done():
+			timer.Stop()
+			closeRT()
+			return false, false, nil, true
+		case cmd := <-p.cmdCh:
+			timer.Stop()
+			switch cmd.kind {
+			case cmdStop:
+				closeRT()
+				cmd.reply <- nil
+				return false, false, nil, false
+			case cmdReload:
+				closeRT()
+				return false, true, cmd.reply, false
+			case cmdStart:
+				// 等待网络重试期间收到 Start，立即重置退避并立刻再查一次
+				*pendingReply = cmd.reply
+				retryDelay = initialDelay
+			}
 		}
 	}
 }
@@ -150,8 +456,12 @@ func (p *Program) buildRuntime(cfg *model.Config) (*runtime, error) {
 	notification.NotificationClient.Init(&cfg.Notification)
 	rename.Init(&cfg.Rename)
 
-	downloader := download.NewDownloadClient()
-	if err := downloader.Init(&cfg.Downloader); err != nil {
+	initDL := p.initDownloader
+	if initDL == nil {
+		initDL = defaultInitDownloader
+	}
+	downloader, err := initDL(&cfg.Downloader)
+	if err != nil {
 		return nil, fmt.Errorf("[program] 初始化下载器失败: %w", err)
 	}
 
@@ -170,20 +480,15 @@ func (p *Program) buildRuntime(cfg *model.Config) (*runtime, error) {
 	return &runtime{
 		downloader: downloader,
 		runner:     runner,
+		refresher:  refresher,
 		scheduler:  sched,
 	}, nil
 }
 
 // run 启动单代后台协程并等待其安全退出（超时返回错误）。
+// 调用前已由 Program.Run 完成下载器初始化与连通性检查，运行期间不再重复初始化下载器。
 func (rt *runtime) run(ctx context.Context) error {
 	var wg sync.WaitGroup
-
-	// 启动时检查一次下载器, 失败只记录日志
-	wg.Go(func() {
-		if err := rt.downloader.CheckConnection(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Error("[program] 下载器检查失败", "error", err)
-		}
-	})
 
 	// 运行任务执行器与定时调度器
 	wg.Go(func() {

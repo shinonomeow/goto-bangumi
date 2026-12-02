@@ -1,0 +1,153 @@
+package handlers
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"goto-bangumi/internal/apperrors"
+	"goto-bangumi/internal/download"
+	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/rename"
+)
+
+type stubRenameDownloader struct {
+	download.BaseDownloader
+	files     []string
+	filesErr  error
+	renameErr error
+}
+
+func (d *stubRenameDownloader) GetTorrentFiles(context.Context, string) ([]string, error) {
+	if d.filesErr != nil {
+		return nil, d.filesErr
+	}
+	return d.files, nil
+}
+
+func (d *stubRenameDownloader) Rename(context.Context, string, string, string) error {
+	return d.renameErr
+}
+
+func TestRenameHandler_RetriesNetworkErrorUpToLimitWithoutMarkingRenamed(t *testing.T) {
+	torrent := &model.Torrent{
+		Link:        "torrent-net-rename",
+		Name:        "[ANi] 败犬女主太多了！ - 02 [1080p].mp4",
+		DownloadUID: "hash-net",
+	}
+	db := newTestDB(t, torrent)
+
+	dl := download.NewDownloadClient()
+	dl.Downloader = &stubRenameDownloader{
+		files:     []string{"[ANi] 败犬女主太多了！ - 02 [1080p].mp4"},
+		renameErr: &apperrors.NetworkError{Err: errors.New("rpc timeout")},
+	}
+	handler := NewRenameHandler(db, rename.New(db, dl))
+	task := model.NewRenameTask(torrent, &model.Bangumi{OfficialTitle: "败犬女主太多了", Season: 1})
+
+	for attempt := 1; attempt <= maxRenameRetries; attempt++ {
+		res := handler(context.Background(), task)
+		if res.Err != nil {
+			t.Fatalf("attempt %d: unexpected terminal error: %v", attempt, res.Err)
+		}
+		if res.PollAfter != renameRetryInterval {
+			t.Fatalf("attempt %d: PollAfter = %v, want %v", attempt, res.PollAfter, renameRetryInterval)
+		}
+		if got := loadTorrent(t, db, torrent.Link); got.Renamed {
+			t.Fatalf("attempt %d: torrent should not be marked renamed on network error", attempt)
+		}
+	}
+
+	// 超过重试上限后返回 Err 终止任务，且不标为已重命名
+	res := handler(context.Background(), task)
+	if res.Err == nil {
+		t.Fatal("expected terminal error after exceeding maxRenameRetries")
+	}
+	if got := loadTorrent(t, db, torrent.Link); got.Renamed {
+		t.Fatal("torrent should not be marked renamed after terminal failure")
+	}
+}
+
+func TestRenameHandler_NonNetworkAndParseErrorsFailImmediatelyWithoutMarkingRenamed(t *testing.T) {
+	cases := []struct {
+		name string
+		dl   *stubRenameDownloader
+	}{
+		{
+			name: "missing files error",
+			dl: &stubRenameDownloader{
+				filesErr: errors.New("[CloudDrive2] downloaded entry not found"),
+			},
+		},
+		{
+			name: "empty file list",
+			dl: &stubRenameDownloader{
+				files: nil,
+			},
+		},
+		{
+			name: "unparseable episode does not retry",
+			dl: &stubRenameDownloader{
+				files: []string{"readme.txt"},
+			},
+		},
+		{
+			name: "downloader rename non-network error",
+			dl: &stubRenameDownloader{
+				files:     []string{"[ANi] 败犬女主太多了！ - 02 [1080p].mp4"},
+				renameErr: errors.New("permission denied"),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			torrent := &model.Torrent{
+				Link:        "link-" + tc.name,
+				Name:        "test-torrent",
+				DownloadUID: "hash-fail",
+			}
+			db := newTestDB(t, torrent)
+			dl := download.NewDownloadClient()
+			dl.Downloader = tc.dl
+
+			handler := NewRenameHandler(db, rename.New(db, dl))
+			task := model.NewRenameTask(torrent, &model.Bangumi{OfficialTitle: "败犬女主太多了", Season: 1})
+
+			res := handler(context.Background(), task)
+			if res.Err == nil {
+				t.Fatalf("expected non-nil error, got result=%+v", res)
+			}
+			if res.PollAfter != 0 {
+				t.Fatalf("PollAfter = %v, want 0 (should not retry)", res.PollAfter)
+			}
+			if got := loadTorrent(t, db, torrent.Link); got.Renamed {
+				t.Fatal("torrent should not be marked renamed on error")
+			}
+		})
+	}
+}
+
+func TestRenameHandler_SuccessMarksRenamed(t *testing.T) {
+	torrent := &model.Torrent{
+		Link:        "torrent-ok-rename",
+		Name:        "[ANi] 败犬女主太多了！ - 02 [1080p].mp4",
+		DownloadUID: "hash-ok",
+	}
+	db := newTestDB(t, torrent)
+
+	dl := download.NewDownloadClient()
+	dl.Downloader = &stubRenameDownloader{
+		files: []string{"[ANi] 败犬女主太多了！ - 02 [1080p].mp4"},
+	}
+	handler := NewRenameHandler(db, rename.New(db, dl))
+	task := model.NewRenameTask(torrent, &model.Bangumi{OfficialTitle: "败犬女主太多了", Season: 1})
+
+	res := handler(context.Background(), task)
+	if res.Err != nil || res.PollAfter != 0 {
+		t.Fatalf("unexpected result = %+v, want empty PhaseResult", res)
+	}
+	if got := loadTorrent(t, db, torrent.Link); !got.Renamed {
+		t.Fatal("torrent should be marked renamed after successful rename")
+	}
+}

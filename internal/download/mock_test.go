@@ -71,9 +71,9 @@ func TestMockDownloader_PreloadedData(t *testing.T) {
 		}
 	}
 
-	files, err := d.GetTorrentFiles(ctx, "1317e47882474c771e29ed2271b282fbfb56e7d2")
+	files, err := d.ListFiles(ctx, TorrentRef{Hash: "1317e47882474c771e29ed2271b282fbfb56e7d2"})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles error: %v", err)
+		t.Fatalf("ListFiles error: %v", err)
 	}
 	if len(files) != 1 {
 		t.Errorf("files count = %d, want 1", len(files))
@@ -173,18 +173,20 @@ func TestMockDownloader_RenameAndMove(t *testing.T) {
 	}
 	hash, _ := d.Add(ctx, torrentInfo, "/downloads/original")
 
-	files, _ := d.GetTorrentFiles(ctx, hash)
-	if len(files) != 1 || files[0] != "[Mock] Rename Test.mp4" {
-		t.Fatalf("initial files = %v, want [\"[Mock] Rename Test.mp4\"]", files)
+	files, _ := d.ListFiles(ctx, TorrentRef{Hash: hash})
+	if len(files) != 1 || files[0].Key != "[Mock] Rename Test.mp4" || files[0].Name != "[Mock] Rename Test.mp4" {
+		t.Fatalf("initial files = %+v, want [Mock] Rename Test.mp4", files)
 	}
 
-	if err := d.Rename(ctx, hash, "[Mock] Rename Test.mp4", "Rename Test - S01E01.mp4"); err != nil {
-		t.Fatalf("Rename failed: err=%v", err)
+	if err := d.RenameFiles(ctx, TorrentRef{Hash: hash}, []RenamePlan{
+		{Key: files[0].Key, NewName: "Rename Test - S01E01.mp4"},
+	}); err != nil {
+		t.Fatalf("RenameFiles failed: err=%v", err)
 	}
 
-	files, _ = d.GetTorrentFiles(ctx, hash)
-	if files[0] != "Rename Test - S01E01.mp4" {
-		t.Errorf("after rename: files[0] = %q, want %q", files[0], "Rename Test - S01E01.mp4")
+	files, _ = d.ListFiles(ctx, TorrentRef{Hash: hash})
+	if files[0].Key != "Rename Test - S01E01.mp4" {
+		t.Errorf("after rename: files[0] = %+v, want %q", files[0], "Rename Test - S01E01.mp4")
 	}
 
 	if err := d.Move(ctx, []string{hash}, "/downloads/moved"); err != nil {
@@ -273,24 +275,24 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 		t.Errorf("torrent should be completed after polling, got %+v", info)
 	}
 
-	// 4. GetTorrentFiles
-	files, err := d.GetTorrentFiles(ctx, hash)
+	// 4. ListFiles
+	ref := TorrentRef{Hash: hash}
+	files, err := d.ListFiles(ctx, ref)
 	if err != nil {
-		t.Fatalf("GetTorrentFiles error: %v", err)
+		t.Fatalf("ListFiles error: %v", err)
 	}
 	if len(files) == 0 {
 		t.Error("expected at least one file")
 	}
 
-	// 5. Rename
-	oldName := files[0]
+	// 5. RenameFiles
 	newName := "Lifecycle Test - S01E01.mp4"
-	if err := d.Rename(ctx, hash, oldName, newName); err != nil {
-		t.Fatalf("Rename failed: err=%v", err)
+	if err := d.RenameFiles(ctx, ref, []RenamePlan{{Key: files[0].Key, NewName: newName}}); err != nil {
+		t.Fatalf("RenameFiles failed: err=%v", err)
 	}
-	files, _ = d.GetTorrentFiles(ctx, hash)
-	if files[0] != newName {
-		t.Errorf("after rename: files[0] = %q, want %q", files[0], newName)
+	files, _ = d.ListFiles(ctx, ref)
+	if files[0].Key != newName {
+		t.Errorf("after rename: files[0] = %+v, want %q", files[0], newName)
 	}
 
 	// 6. Move
@@ -342,19 +344,20 @@ func TestMockDownloader_NonExistentHash(t *testing.T) {
 	d := newTestMock(t)
 	ctx := context.Background()
 	fakeHash := "0000000000000000000000000000000000000000"
+	ref := TorrentRef{Hash: fakeHash}
 
-	// GetTorrentFiles 返回空切片
-	files, err := d.GetTorrentFiles(ctx, fakeHash)
+	// ListFiles 返回空切片
+	files, err := d.ListFiles(ctx, ref)
 	if err != nil {
-		t.Errorf("GetTorrentFiles error: %v", err)
+		t.Errorf("ListFiles error: %v", err)
 	}
 	if len(files) != 0 {
-		t.Errorf("GetTorrentFiles should return empty slice, got %v", files)
+		t.Errorf("ListFiles should return empty slice, got %v", files)
 	}
 
-	// Rename 对不存在的 hash 不报错
-	if err := d.Rename(ctx, fakeHash, "old", "new"); err != nil {
-		t.Errorf("Rename error: %v", err)
+	// RenameFiles 对不存在的 hash 不报错
+	if err := d.RenameFiles(ctx, ref, []RenamePlan{{Key: "old", NewName: "new"}}); err != nil {
+		t.Errorf("RenameFiles error: %v", err)
 	}
 
 	// Delete 对不存在的 hash 不报错

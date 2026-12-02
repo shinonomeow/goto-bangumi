@@ -29,9 +29,9 @@ import (
 1: 登陆功能使用 api token，用来简化登陆认证；通过 FindFileByPath 返回的内嵌 CloudAPI 即可拿到 cloudName 和 userName(cloudAccountId)，不强依赖 GetAllCloudApis 权限
 2: 离线下载（AddOfflineFiles）只能接收磁力，直接支持 Hybrid(V1+V2) 与纯 V1 磁力；ResultFilePaths 为空；重复添加报 code 10008，非法链接报 code 10004；批量换行拼接会静默吞错，应逐条提交
 3: 列表查询（ListTorrents）通过 ListAllOfflineFiles（1-based 分页，最多拉前 cloudDriveMaxOfflinePages 页，跨目录无遗漏）直接返回状态列表，不做单 hash 检查，由上层统一匹配
-4: 进度状态必须以 status == OFFLINE_FINISHED 判完成（不能看 percendDone == 100），OFFLINE_ERROR 判失败；落盘文件用 GetSubFiles(ForceRefresh: true) 配合 ListTorrents 缓存的 OfflineFile.FileId == CloudDriveFile.Id 定位
+4: 进度状态必须以 status == OFFLINE_FINISHED 判完成（不能看 percendDone == 100），OFFLINE_ERROR 判失败；落盘文件按 TorrentRef.SavePath 用 GetSubFiles(ForceRefresh: true) 配合 ListTorrents 缓存的 OfflineFile.FileId == CloudDriveFile.Id 定位（无内存目录依赖，重启可恢复）
 5: 删除任务调用 RemoveOfflineFiles；是否连带删除文件由 DeleteFiles 控制
-6: 重命名（Rename）在文件位于目标季目录的外壳子目录（如 115open 单文件同名外壳）下时，会依次 RenameFile -> MoveFile 拍平到目标季目录 -> GetFileDetailProperties 判空后 DeleteFile 清理空外壳；同名且已在目标目录时直接跳过
+6: 重命名（RenameFiles）以 TorrentRef.SavePath 作为目标季目录，按三阶段批处理与 qBittorrent 语义对齐：逐个 RenameFile 原地改名 -> 一次 MoveFile 批量拍平外壳子目录到目标季目录 -> GetFileDetailProperties 确认无残留文件后 DeleteFile 清理最外层空外壳；已在目标目录且同名的项直接跳过
 7: api limit 可选从 GetCloudAPIConfig 拿到 maxQueriesPerSecond，无 Get Cloud APIs 权限时回退默认限速；通过 gRPC WithDefaultServiceConfig 统一控制单次 RPC 超时（cloudDriveRPCTimeout），通过 client interceptor 统一处理限速与 Bearer token 认证
 8: 获取离线列表已改用 ListAllOfflineFiles 按 pageCount 分页获取，参数从 FindFileByPath 的 CloudAPI 获取
 9: CreateFolder 服务端原生支持递归多级创建且幂等（mkdir -p）；Add 高频调用采用乐观模式（遇 NotFound 再补建重试），Move 低频调用直接先 ensureFolder 确保目标目录存在
@@ -46,7 +46,7 @@ const (
 
 var _ BaseDownloader = (*CloudDriveDownloader)(nil)
 
-// cloudDriveOfflineMeta 缓存 ListTorrents 返回的离线任务元信息，供 GetTorrentFiles 定位落盘目录时复用。
+// cloudDriveOfflineMeta 缓存 ListTorrents 返回的离线任务元信息，供 ListFiles 定位落盘目录时复用。
 type cloudDriveOfflineMeta struct {
 	fileID string
 	name   string
@@ -69,12 +69,10 @@ type CloudDriveDownloader struct {
 	limiter     *rate.Limiter
 	rpcTimeout  time.Duration
 
-	// mu 仅保护运行期动态缓存（taskFolders、offlineMeta）；
+	// mu 仅保护运行期动态缓存（offlineMeta）；
 	// 连接、token、savePath、云盘账号与限速器在 Init + 启动期 Check 完成后保持只读。
 	mu sync.RWMutex
-	// taskFolders 记录本次运行通过 Add 提交的 hash -> 实际目标目录，便于 ListTorrents / GetTorrentFiles / Rename 定位
-	taskFolders map[string]string
-	// offlineMeta 记录最近一次 ListTorrents 拿到的 hash -> (fileID, name)，减少 GetTorrentFiles 重复查列表
+	// offlineMeta 记录最近一次 ListTorrents 拿到的 hash -> (fileID, name)，减少 ListFiles 重复查列表（未命中时自动回退查接口）
 	offlineMeta map[string]cloudDriveOfflineMeta
 }
 
@@ -82,7 +80,6 @@ func NewCloudDriveDownloader() *CloudDriveDownloader {
 	return &CloudDriveDownloader{
 		limiter:     rate.NewLimiter(rate.Limit(cloudDriveDefaultQPS), 1),
 		rpcTimeout:  cloudDriveRPCTimeout,
-		taskFolders: make(map[string]string),
 		offlineMeta: make(map[string]cloudDriveOfflineMeta),
 	}
 }
@@ -303,7 +300,6 @@ func (d *CloudDriveDownloader) ensureFolder(ctx context.Context, fullPath string
 // returns empty ResultFilePaths in the AddOfflineFiles response.
 // 1. 乐观模式：先直接提交 AddOfflineFiles，仅当返回 codes.NotFound（目标目录不存在）时调用 CreateFolder（原生递归幂等）补建并重试一次
 // 2. 逐条提交磁力（Hybrid V1+V2 与纯 V1 均直接支持），并传 CheckFolderAfterSecs 自动刷新目标目录缓存
-// 3. 记录 hash -> targetFolder，供后续 ListTorrents / GetTorrentFiles 定位
 func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo, savePath string) (string, error) {
 	if torrentInfo.MagnetURI == "" {
 		return "", fmt.Errorf("[CloudDrive2] magnet URI required for offline download")
@@ -331,14 +327,7 @@ func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo
 		return "", fmt.Errorf("[CloudDrive2] add offline failed: %s", result.GetErrorMessage())
 	}
 
-	hash := strings.ToLower(torrentInfo.Hash)
-	if hash != "" {
-		d.mu.Lock()
-		d.taskFolders[hash] = targetFolder
-		d.mu.Unlock()
-	}
-
-	return hash, nil
+	return strings.ToLower(torrentInfo.Hash), nil
 }
 
 // listOfflineFiles 使用 ListAllOfflineFiles（1-based 分页）拉取离线任务列表，
@@ -370,7 +359,7 @@ func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context) ([]*clouddr
 // ListTorrents 批量拉取离线下载列表并映射为统一的 TorrentDownloadInfo（不做按 hash 检查，由上层统一匹配）。
 // 实测中 115open 会出现 status=OFFLINE_DOWNLOADING 但 percendDone=100.0% 的中间态，
 // 因此严格以 OFFLINE_FINISHED 判断完成，OFFLINE_ERROR 标记为 DownloadStatusError。
-// 同时缓存 hash -> (FileId, Name)，供后续 GetTorrentFiles 直接定位落盘目录。
+// 同时缓存 hash -> (FileId, Name)，供后续 ListFiles 直接定位落盘目录。
 func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*TorrentDownloadInfo, error) {
 	files, err := d.listOfflineFiles(ctx)
 	if err != nil {
@@ -382,10 +371,6 @@ func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*TorrentDown
 	d.mu.Lock()
 	for _, f := range files {
 		hash := strings.ToLower(f.GetInfoHash())
-		folder := d.taskFolders[hash]
-		if folder == "" {
-			folder = d.savePath
-		}
 		d.offlineMeta[hash] = cloudDriveOfflineMeta{
 			fileID: f.GetFileId(),
 			name:   f.GetName(),
@@ -394,7 +379,7 @@ func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*TorrentDown
 		info := &TorrentDownloadInfo{
 			Hash:     hash,
 			Name:     f.GetName(),
-			SavePath: folder,
+			SavePath: d.savePath,
 			Status:   DownloadStatusDownloading,
 			ETA:      -1,
 		}
@@ -412,28 +397,28 @@ func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*TorrentDown
 	return result, nil
 }
 
-// GetTorrentFiles lists downloaded files for the offline task identified by hash.
+// ListFiles lists downloaded files for the offline task identified by ref.
 // 对于 115open，单文件种子也会强包一层同名目录，且 OfflineFile.FileId == CloudDriveFile.Id。
+// 直接按 ref.SavePath 解析目标季目录（不依赖进程内存目录缓存，重启可恢复），
 // 优先复用 ListTorrents 缓存的 FileId / Name，未命中时再回退查离线列表；
 // 因目录缓存默认不过期（dirCacheTTL=0），统一使用 ForceRefresh: true 定位目录并递归收集文件，
-// 返回 CloudDrive2 完整虚拟路径，可直接传给 Rename / Move。
-func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string) ([]string, error) {
-	lowerHash := strings.ToLower(hash)
+// 返回的 TorrentFile.Key 为 CloudDrive2 完整虚拟路径，TorrentFile.Name 为纯文件名。
+func (d *CloudDriveDownloader) ListFiles(ctx context.Context, ref TorrentRef) ([]TorrentFile, error) {
+	lowerHash := strings.ToLower(ref.Hash)
 	d.mu.RLock()
 	meta := d.offlineMeta[lowerHash]
-	baseFolder := d.taskFolders[lowerHash]
 	d.mu.RUnlock()
 
 	fileID := meta.fileID
 	taskName := meta.name
-	if fileID == "" {
+	if fileID == "" && taskName == "" {
 		files, err := d.listOfflineFiles(ctx)
 		if err != nil {
 			return nil, err
 		}
 		var found bool
 		for _, f := range files {
-			if strings.EqualFold(f.GetInfoHash(), hash) {
+			if strings.EqualFold(f.GetInfoHash(), ref.Hash) {
 				fileID = f.GetFileId()
 				taskName = f.GetName()
 				found = true
@@ -441,7 +426,7 @@ func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string)
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("[CloudDrive2] offline task not found: %s", hash)
+			return nil, fmt.Errorf("[CloudDrive2] offline task not found: %s", ref.Hash)
 		}
 		d.mu.Lock()
 		d.offlineMeta[lowerHash] = cloudDriveOfflineMeta{
@@ -451,10 +436,7 @@ func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string)
 		d.mu.Unlock()
 	}
 
-	if baseFolder == "" {
-		baseFolder = d.savePath
-	}
-
+	baseFolder := d.resolvePath(ref.SavePath)
 	entries, err := d.listSubFiles(ctx, baseFolder, true)
 	if err != nil {
 		return nil, err
@@ -476,18 +458,21 @@ func (d *CloudDriveDownloader) GetTorrentFiles(ctx context.Context, hash string)
 	}
 
 	if !target.GetIsDirectory() {
-		return []string{target.GetFullPathName()}, nil
+		return []TorrentFile{{
+			Key:  target.GetFullPathName(),
+			Name: target.GetName(),
+		}}, nil
 	}
 	return d.collectFiles(ctx, target.GetFullPathName())
 }
 
-// collectFiles 递归列出目录下的所有非目录文件（返回完整虚拟路径）。
-func (d *CloudDriveDownloader) collectFiles(ctx context.Context, dirPath string) ([]string, error) {
+// collectFiles 递归列出目录下的所有非目录文件（Key 为完整虚拟路径，Name 为纯文件名）。
+func (d *CloudDriveDownloader) collectFiles(ctx context.Context, dirPath string) ([]TorrentFile, error) {
 	subs, err := d.listSubFiles(ctx, dirPath, true)
 	if err != nil {
 		return nil, err
 	}
-	files := make([]string, 0, len(subs))
+	files := make([]TorrentFile, 0, len(subs))
 	for _, sub := range subs {
 		if sub.GetIsDirectory() {
 			nested, err := d.collectFiles(ctx, sub.GetFullPathName())
@@ -497,7 +482,10 @@ func (d *CloudDriveDownloader) collectFiles(ctx context.Context, dirPath string)
 			files = append(files, nested...)
 			continue
 		}
-		files = append(files, sub.GetFullPathName())
+		files = append(files, TorrentFile{
+			Key:  sub.GetFullPathName(),
+			Name: sub.GetName(),
+		})
 	}
 	return files, nil
 }
@@ -541,7 +529,7 @@ func (d *CloudDriveDownloader) moveFiles(ctx context.Context, resolvedPaths []st
 	return nil
 }
 
-// removeEmptyDir 判空后删除空外壳目录（尽力清理，失败只记 Warn，不影响已完成的改名与移动）。
+// removeEmptyDir 判空后删除空外壳目录（GetFileDetailProperties 递归统计文件数，无残留文件即可直接删最外层外壳；失败仅记 Warn）。
 func (d *CloudDriveDownloader) removeEmptyDir(ctx context.Context, dir string) {
 	props, err := d.rpc.GetFileDetailProperties(ctx, &clouddrive.FileRequest{Path: dir})
 	if err != nil {
@@ -550,7 +538,7 @@ func (d *CloudDriveDownloader) removeEmptyDir(ctx context.Context, dir string) {
 		}
 		return
 	}
-	if props.GetTotalFileCount() > 0 || props.GetTotalFolderCount() > 0 {
+	if props.GetTotalFileCount() > 0 {
 		return
 	}
 
@@ -562,60 +550,66 @@ func (d *CloudDriveDownloader) removeEmptyDir(ctx context.Context, dir string) {
 	}
 }
 
-// Rename renames a file at oldPath to newPath on the CloudDrive2 filesystem.
-// oldPath supports full CloudDrive2 virtual paths or paths relative to SavePath;
-// 传入的 newPath 可能是完整路径或纯文件名，这里提取文件名部分作为目标文件名。
-// 若 torrentHash 存在 Add 记录的目标季目录且文件位于其外壳子目录（如 115open 单文件同名外壳）内，
-// 则与 qBittorrent 语义对齐：RenameFile 改名 -> MoveFile 移到目标季目录 -> 判空后清理空外壳。
-func (d *CloudDriveDownloader) Rename(ctx context.Context, torrentHash, oldPath, newPath string) error {
-	fullOldPath := d.resolvePath(oldPath)
-	newName := path.Base(strings.ReplaceAll(newPath, "\\", "/"))
-	if newName == "." || newName == "/" {
-		return fmt.Errorf("[CloudDrive2] invalid new filename: %q", newPath)
-	}
-
-	oldDir := path.Dir(fullOldPath)
-	oldName := path.Base(fullOldPath)
-
-	// 仅当 Add 显式记录了该种子的目标目录且文件确实位于其子目录下时，才执行拍平移动，避免误移出季目录
-	destDir := oldDir
-	if torrentHash != "" {
-		d.mu.RLock()
-		targetFolder := d.taskFolders[strings.ToLower(torrentHash)]
-		d.mu.RUnlock()
-		if targetFolder != "" && strings.HasPrefix(oldDir, targetFolder+"/") {
-			destDir = targetFolder
-		}
-	}
-
-	if oldDir == destDir && oldName == newName {
+// RenameFiles 按计划批量重命名/整理 CloudDrive2 文件。
+// 以 ref.SavePath 作为目标季目录，与 qBittorrent 语义对齐，按三步执行：
+//  1. 逐个 RenameFile 在原目录改名（跳过已同名项）
+//  2. 一次 MoveFile 将外壳子目录下的文件批量移到目标季目录
+//  3. 对最外层外壳目录用 GetFileDetailProperties 确认无残留文件后 DeleteFile 清理
+func (d *CloudDriveDownloader) RenameFiles(ctx context.Context, ref TorrentRef, plans []RenamePlan) error {
+	if len(plans) == 0 {
 		return nil
 	}
-
-	currentPath := fullOldPath
-	if oldName != newName {
-		result, err := d.rpc.RenameFile(ctx, &clouddrive.RenameFileRequest{
-			TheFilePath: currentPath,
-			NewName:     newName,
-		})
-		if err != nil {
-			return classifyGRPC(ctx, "CloudDrive2 RenameFile", err)
-		}
-		if !result.GetSuccess() {
-			return fmt.Errorf("[CloudDrive2] rename failed: %s", result.GetErrorMessage())
-		}
-		currentPath = path.Join(oldDir, newName)
+	if strings.TrimSpace(ref.SavePath) == "" {
+		return fmt.Errorf("[CloudDrive2] savePath is required for RenameFiles")
 	}
 
-	if oldDir == destDir {
+	destDir := d.resolvePath(ref.SavePath)
+	destPrefix := destDir + "/"
+
+	var toMove []string
+	wrapperDirs := make(map[string]struct{})
+
+	for _, plan := range plans {
+		fullOldPath := d.resolvePath(plan.Key)
+		oldDir := path.Dir(fullOldPath)
+		oldName := path.Base(fullOldPath)
+		inWrapper := strings.HasPrefix(oldDir, destPrefix)
+
+		if !inWrapper && oldName == plan.NewName {
+			continue
+		}
+
+		currentPath := fullOldPath
+		if oldName != plan.NewName {
+			result, err := d.rpc.RenameFile(ctx, &clouddrive.RenameFileRequest{
+				TheFilePath: currentPath,
+				NewName:     plan.NewName,
+			})
+			if err != nil {
+				return classifyGRPC(ctx, "CloudDrive2 RenameFile", err)
+			}
+			if !result.GetSuccess() {
+				return fmt.Errorf("[CloudDrive2] rename failed: %s", result.GetErrorMessage())
+			}
+			currentPath = path.Join(oldDir, plan.NewName)
+		}
+
+		if inWrapper {
+			toMove = append(toMove, currentPath)
+			topDir, _, _ := strings.Cut(strings.TrimPrefix(oldDir, destPrefix), "/")
+			wrapperDirs[path.Join(destDir, topDir)] = struct{}{}
+		}
+	}
+
+	if len(toMove) == 0 {
 		return nil
 	}
-
-	if err := d.moveFiles(ctx, []string{currentPath}, destDir); err != nil {
+	if err := d.moveFiles(ctx, toMove, destDir); err != nil {
 		return err
 	}
-
-	d.removeEmptyDir(ctx, oldDir)
+	for dir := range wrapperDirs {
+		d.removeEmptyDir(ctx, dir)
+	}
 	return nil
 }
 
@@ -660,9 +654,7 @@ func (d *CloudDriveDownloader) Delete(ctx context.Context, hashes []string) erro
 
 	d.mu.Lock()
 	for _, h := range hashes {
-		lower := strings.ToLower(h)
-		delete(d.taskFolders, lower)
-		delete(d.offlineMeta, lower)
+		delete(d.offlineMeta, strings.ToLower(h))
 	}
 	d.mu.Unlock()
 	return nil

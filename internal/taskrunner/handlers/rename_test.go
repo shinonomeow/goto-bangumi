@@ -14,19 +14,19 @@ import (
 
 type stubRenameDownloader struct {
 	download.BaseDownloader
-	files     []string
+	files     []download.TorrentFile
 	filesErr  error
 	renameErr error
 }
 
-func (d *stubRenameDownloader) GetTorrentFiles(context.Context, string) ([]string, error) {
+func (d *stubRenameDownloader) ListFiles(context.Context, download.TorrentRef) ([]download.TorrentFile, error) {
 	if d.filesErr != nil {
 		return nil, d.filesErr
 	}
 	return d.files, nil
 }
 
-func (d *stubRenameDownloader) Rename(context.Context, string, string, string) error {
+func (d *stubRenameDownloader) RenameFiles(context.Context, download.TorrentRef, []download.RenamePlan) error {
 	return d.renameErr
 }
 
@@ -40,7 +40,7 @@ func TestRenameHandler_RetriesTransientErrorUpToLimitWithoutMarkingRenamed(t *te
 
 	dl := download.NewDownloadClient()
 	dl.Downloader = &stubRenameDownloader{
-		files:     []string{"[ANi] 败犬女主太多了！ - 02 [1080p].mp4"},
+		files:     []download.TorrentFile{{Key: "[ANi] 败犬女主太多了！ - 02 [1080p].mp4", Name: "[ANi] 败犬女主太多了！ - 02 [1080p].mp4"}},
 		renameErr: apperrors.Mark(errors.New("rpc timeout"), apperrors.ErrTransient),
 	}
 	handler := NewRenameHandler(db, rename.New(db, dl))
@@ -89,13 +89,13 @@ func TestRenameHandler_NonRetryableAndParseErrorsFailImmediatelyWithoutMarkingRe
 		{
 			name: "unparseable episode does not retry",
 			dl: &stubRenameDownloader{
-				files: []string{"readme.txt"},
+				files: []download.TorrentFile{{Key: "readme.txt", Name: "readme.txt"}},
 			},
 		},
 		{
 			name: "downloader rename non-retryable error",
 			dl: &stubRenameDownloader{
-				files:     []string{"[ANi] 败犬女主太多了！ - 02 [1080p].mp4"},
+				files:     []download.TorrentFile{{Key: "[ANi] 败犬女主太多了！ - 02 [1080p].mp4", Name: "[ANi] 败犬女主太多了！ - 02 [1080p].mp4"}},
 				renameErr: errors.New("permission denied"),
 			},
 		},
@@ -139,7 +139,7 @@ func TestRenameHandler_SuccessMarksRenamed(t *testing.T) {
 
 	dl := download.NewDownloadClient()
 	dl.Downloader = &stubRenameDownloader{
-		files: []string{"[ANi] 败犬女主太多了！ - 02 [1080p].mp4"},
+		files: []download.TorrentFile{{Key: "[ANi] 败犬女主太多了！ - 02 [1080p].mp4", Name: "[ANi] 败犬女主太多了！ - 02 [1080p].mp4"}},
 	}
 	handler := NewRenameHandler(db, rename.New(db, dl))
 	task := taskrunner.NewRenameTask(torrent, &model.Bangumi{OfficialTitle: "败犬女主太多了", Season: 1})

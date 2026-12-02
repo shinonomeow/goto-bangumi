@@ -94,9 +94,14 @@ func (c *DownloadClient) Delete(ctx context.Context, hashes []string) error {
 	return c.Downloader.Delete(ctx, hashes)
 }
 
-// Rename 重命名种子文件
-func (c *DownloadClient) Rename(ctx context.Context, hash, oldPath, newPath string) error {
-	return c.Downloader.Rename(ctx, hash, oldPath, newPath)
+// RenameFiles 按计划批量重命名/整理种子文件
+func (c *DownloadClient) RenameFiles(ctx context.Context, ref TorrentRef, plans []RenamePlan) error {
+	for _, p := range plans {
+		if p.NewName == "" || strings.ContainsAny(p.NewName, "/\\") {
+			return fmt.Errorf("[download client] invalid new filename: %q", p.NewName)
+		}
+	}
+	return c.Downloader.RenameFiles(ctx, ref, plans)
 }
 
 // Move 移动种子
@@ -104,9 +109,9 @@ func (c *DownloadClient) Move(ctx context.Context, hashes []string, location str
 	return c.Downloader.Move(ctx, hashes, location)
 }
 
-// GetTorrentFiles 获取种子文件列表
-func (c *DownloadClient) GetTorrentFiles(ctx context.Context, hash string) ([]string, error) {
-	return c.Downloader.GetTorrentFiles(ctx, hash)
+// ListFiles 获取种子文件列表
+func (c *DownloadClient) ListFiles(ctx context.Context, ref TorrentRef) ([]TorrentFile, error) {
+	return c.Downloader.ListFiles(ctx, ref)
 }
 
 // ListTorrents 批量获取下载器中的种子状态列表

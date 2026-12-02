@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"path"
 	"strconv"
 
 	"gorm.io/gorm"
@@ -145,6 +146,16 @@ func NewBangumi() *Bangumi {
 		Season: 1,
 		Parse:  "tmdb",
 	}
+}
+
+// SavePath 返回番剧相对于下载器根目录的保存路径，格式为 OfficialTitle (Year)/Season N
+func (b *Bangumi) SavePath() string {
+	folder := b.OfficialTitle
+	if b.Year != "" {
+		folder += " (" + b.Year + ")"
+	}
+	season := "Season " + strconv.Itoa(b.Season)
+	return path.Join(folder, season)
 }
 
 // 重新设计几个表来确定 bangumi 和 mikanid, tmdbid , bangumiid 的关系

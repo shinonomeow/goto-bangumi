@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
-	"strconv"
 	"time"
 
 	"goto-bangumi/internal/database"
@@ -20,7 +18,7 @@ var addRetry = retryPolicy{Max: 5, Delay: 10 * time.Second}
 // NewAddHandler 创建添加下载处理器，将种子添加到下载器并立即记录 DownloadUID。
 func NewAddHandler(db *database.DB, dl *download.DownloadClient) taskrunner.PhaseFunc {
 	return func(ctx context.Context, task *taskrunner.Task) taskrunner.PhaseResult {
-		savePath := genSavePath(task.Bangumi)
+		savePath := task.Bangumi.SavePath()
 		hash, err := dl.Add(ctx, task.Torrent.Link, savePath)
 		if err != nil {
 			// 仅对暂时性错误有限次重试；配置错误、种子不存在等直接终止
@@ -37,15 +35,4 @@ func NewAddHandler(db *database.DB, dl *download.DownloadClient) taskrunner.Phas
 			"torrent", task.Torrent.Name, "duid", hash)
 		return taskrunner.PhaseResult{}
 	}
-}
-
-// genSavePath 根据番剧信息生成保存路径
-// 路径格式: OfficialTitle (Year)/Season N
-func genSavePath(bangumi *model.Bangumi) string {
-	folder := bangumi.OfficialTitle
-	if bangumi.Year != "" {
-		folder += " (" + bangumi.Year + ")"
-	}
-	season := "Season " + strconv.Itoa(bangumi.Season)
-	return filepath.Join(folder, season)
 }

@@ -33,17 +33,21 @@ type recordedMove struct {
 type stubCloudDriveRenameRPC struct {
 	clouddrive.CloudDriveFileSrvClient
 
-	renames    []recordedRename
-	moves      []recordedMove
-	deletes    []string
-	propCounts map[string][2]int64 // path -> [files, folders]
-	propErr    error
-	deleteErr  error
+	renames     []recordedRename
+	moves       []recordedMove
+	deletes     []string
+	propCounts  map[string][2]int64 // path -> [files, folders]
+	renameErrAt map[string]error    // oldPath -> error
+	propErr     error
+	deleteErr   error
 }
 
 func (s *stubCloudDriveRenameRPC) RenameFile(ctx context.Context, in *clouddrive.RenameFileRequest, _ ...grpc.CallOption) (*clouddrive.FileOperationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
+	}
+	if err := s.renameErrAt[in.GetTheFilePath()]; err != nil {
+		return nil, err
 	}
 	s.renames = append(s.renames, recordedRename{
 		oldPath: in.GetTheFilePath(),
@@ -225,19 +229,23 @@ func TestCloudDriveDownloader_RPCTimeoutAndInterceptor(t *testing.T) {
 	}
 }
 
-func TestCloudDriveDownloader_RenameFlattens115WrapperAndCleansEmptyDir(t *testing.T) {
+func TestCloudDriveDownloader_RenameFilesFlattens115WrapperAndCleansEmptyDir(t *testing.T) {
 	rpc := &stubCloudDriveRenameRPC{
 		propCounts: map[string][2]int64{
 			"/115open/Bangumi/败犬女主太多了/Season 1/[ANi] 败犬女主太多了 - 01.mkv": {0, 0},
 		},
 	}
 	dl := newStubCloudDrive(rpc)
-	hash := "aaaa1111bbbb2222cccc3333dddd4444eeee5555"
-	dl.taskFolders[hash] = "/115open/Bangumi/败犬女主太多了/Season 1"
+	ref := TorrentRef{
+		Hash:     "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+		SavePath: "败犬女主太多了/Season 1",
+	}
 
 	oldPath := "/115open/Bangumi/败犬女主太多了/Season 1/[ANi] 败犬女主太多了 - 01.mkv/[ANi] 败犬女主太多了 - 01.mkv"
-	if err := dl.Rename(context.Background(), hash, oldPath, "败犬女主太多了 S01E01.mkv"); err != nil {
-		t.Fatalf("Rename error: %v", err)
+	if err := dl.RenameFiles(context.Background(), ref, []RenamePlan{
+		{Key: oldPath, NewName: "败犬女主太多了 S01E01.mkv"},
+	}); err != nil {
+		t.Fatalf("RenameFiles error: %v", err)
 	}
 
 	if len(rpc.renames) != 1 || rpc.renames[0].oldPath != oldPath || rpc.renames[0].newName != "败犬女主太多了 S01E01.mkv" {
@@ -252,21 +260,53 @@ func TestCloudDriveDownloader_RenameFlattens115WrapperAndCleansEmptyDir(t *testi
 	}
 }
 
-func TestCloudDriveDownloader_RenameKeepsNonEmptyBatchFolder(t *testing.T) {
+func TestCloudDriveDownloader_RenameFilesBatchMovesOnceAndDeletesTopWrapper(t *testing.T) {
+	// 嵌套子目录移空后，最外层外壳目录 TotalFileCount==0（即使仍有空子目录 folders==2）即可一次删掉
 	rpc := &stubCloudDriveRenameRPC{
 		propCounts: map[string][2]int64{
-			"/115open/Bangumi/合集番/Season 1/[Sub] 合集 [01-12]": {11, 0},
+			"/115open/Bangumi/合集番/Season 1/[Sub] 合集": {0, 2},
 		},
 	}
 	dl := newStubCloudDrive(rpc)
-	hash := "batchhash"
-	dl.taskFolders[hash] = "/115open/Bangumi/合集番/Season 1"
-
-	oldPath := "/115open/Bangumi/合集番/Season 1/[Sub] 合集 [01-12]/ep01.mkv"
-	if err := dl.Rename(context.Background(), hash, oldPath, "合集番 S01E01.mkv"); err != nil {
-		t.Fatalf("Rename error: %v", err)
+	ref := TorrentRef{
+		Hash:     "batchhash",
+		SavePath: "合集番/Season 1",
 	}
 
+	if err := dl.RenameFiles(context.Background(), ref, []RenamePlan{
+		{Key: "/115open/Bangumi/合集番/Season 1/[Sub] 合集/CD1/ep01.mkv", NewName: "合集番 S01E01.mkv"},
+		{Key: "/115open/Bangumi/合集番/Season 1/[Sub] 合集/CD2/ep02.mkv", NewName: "合集番 S01E02.mkv"},
+	}); err != nil {
+		t.Fatalf("RenameFiles error: %v", err)
+	}
+	// 批量移动只发起一次 MoveFile RPC
+	if len(rpc.moves) != 1 || len(rpc.moves[0].paths) != 2 || rpc.moves[0].dest != "/115open/Bangumi/合集番/Season 1" {
+		t.Fatalf("moves = %+v, want single batch move of 2 files", rpc.moves)
+	}
+	// 直接删除最外层外壳目录一次即可
+	if len(rpc.deletes) != 1 || rpc.deletes[0] != "/115open/Bangumi/合集番/Season 1/[Sub] 合集" {
+		t.Fatalf("deletes = %v, want single delete of top wrapper dir", rpc.deletes)
+	}
+}
+
+func TestCloudDriveDownloader_RenameFilesKeepsNonEmptyBatchFolder(t *testing.T) {
+	rpc := &stubCloudDriveRenameRPC{
+		propCounts: map[string][2]int64{
+			"/115open/Bangumi/合集番/Season 1/[Sub] 合集 [01-12]": {1, 0}, // 例如仍残留 0.5 特别篇
+		},
+	}
+	dl := newStubCloudDrive(rpc)
+	ref := TorrentRef{
+		Hash:     "batchhash",
+		SavePath: "合集番/Season 1",
+	}
+
+	oldPath := "/115open/Bangumi/合集番/Season 1/[Sub] 合集 [01-12]/ep01.mkv"
+	if err := dl.RenameFiles(context.Background(), ref, []RenamePlan{
+		{Key: oldPath, NewName: "合集番 S01E01.mkv"},
+	}); err != nil {
+		t.Fatalf("RenameFiles error: %v", err)
+	}
 	if len(rpc.moves) != 1 {
 		t.Fatalf("expected 1 move, got %+v", rpc.moves)
 	}
@@ -275,15 +315,19 @@ func TestCloudDriveDownloader_RenameKeepsNonEmptyBatchFolder(t *testing.T) {
 	}
 }
 
-func TestCloudDriveDownloader_RenameSkipsAlreadyRenamedInTargetDir(t *testing.T) {
+func TestCloudDriveDownloader_RenameFilesSkipsAlreadyRenamedInTargetDir(t *testing.T) {
 	rpc := &stubCloudDriveRenameRPC{}
 	dl := newStubCloudDrive(rpc)
-	hash := "samehash"
-	dl.taskFolders[hash] = "/115open/Bangumi/败犬女主太多了/Season 1"
+	ref := TorrentRef{
+		Hash:     "samehash",
+		SavePath: "败犬女主太多了/Season 1",
+	}
 
 	oldPath := "/115open/Bangumi/败犬女主太多了/Season 1/败犬女主太多了 S01E01.mkv"
-	if err := dl.Rename(context.Background(), hash, oldPath, "败犬女主太多了 S01E01.mkv"); err != nil {
-		t.Fatalf("Rename error: %v", err)
+	if err := dl.RenameFiles(context.Background(), ref, []RenamePlan{
+		{Key: oldPath, NewName: "败犬女主太多了 S01E01.mkv"},
+	}); err != nil {
+		t.Fatalf("RenameFiles error: %v", err)
 	}
 	if len(rpc.renames) != 0 || len(rpc.moves) != 0 || len(rpc.deletes) != 0 {
 		t.Fatalf("expected no RPC calls for already-renamed file, got renames=%+v moves=%+v deletes=%+v",
@@ -291,34 +335,79 @@ func TestCloudDriveDownloader_RenameSkipsAlreadyRenamedInTargetDir(t *testing.T)
 	}
 }
 
-func TestCloudDriveDownloader_RenameUnknownHashDoesInPlaceOnly(t *testing.T) {
+func TestCloudDriveDownloader_RenameFilesRequiresSavePath(t *testing.T) {
 	rpc := &stubCloudDriveRenameRPC{}
 	dl := newStubCloudDrive(rpc)
 
-	// hash 未在 taskFolders 记录时，不应把文件误移到根目录 /115open/Bangumi
-	oldPath := "/115open/Bangumi/Anime/Season 1/raw.mkv"
-	if err := dl.Rename(context.Background(), "unrecorded-hash", oldPath, "Anime S01E01.mkv"); err != nil {
-		t.Fatalf("Rename error: %v", err)
+	err := dl.RenameFiles(context.Background(), TorrentRef{Hash: "any"}, []RenamePlan{
+		{Key: "/115open/Bangumi/Anime/Season 1/raw.mkv", NewName: "Anime S01E01.mkv"},
+	})
+	if err == nil || apperrors.IsRetryable(err) {
+		t.Fatalf("expected non-retryable error when SavePath is empty, got: %v", err)
 	}
-	if len(rpc.renames) != 1 || rpc.renames[0].newName != "Anime S01E01.mkv" {
-		t.Fatalf("renames = %+v", rpc.renames)
-	}
-	if len(rpc.moves) != 0 || len(rpc.deletes) != 0 {
-		t.Fatalf("unrecorded hash should not move or delete parent dirs, got moves=%+v deletes=%+v", rpc.moves, rpc.deletes)
+	if len(rpc.renames) != 0 || len(rpc.moves) != 0 {
+		t.Fatalf("should not issue RPCs when SavePath is empty, got renames=%+v moves=%+v", rpc.renames, rpc.moves)
 	}
 }
 
-func TestCloudDriveDownloader_RenameIgnoresCleanupPermissionError(t *testing.T) {
+func TestCloudDriveDownloader_RenameFilesPartialFailureRetryIdempotent(t *testing.T) {
+	// 合集第 2 集改名超时后不触发 MoveFile；下轮重试跳过已改名的第 1 集，改完第 2 集后一起 MoveFile
+	ep1 := "/115open/Bangumi/合集番/Season 1/wrapper/ep01.mkv"
+	ep2 := "/115open/Bangumi/合集番/Season 1/wrapper/ep02.mkv"
+	rpc := &stubCloudDriveRenameRPC{
+		renameErrAt: map[string]error{
+			ep2: status.Error(codes.DeadlineExceeded, "timeout"),
+		},
+	}
+	dl := newStubCloudDrive(rpc)
+	ref := TorrentRef{
+		Hash:     "retryhash",
+		SavePath: "合集番/Season 1",
+	}
+
+	err := dl.RenameFiles(context.Background(), ref, []RenamePlan{
+		{Key: ep1, NewName: "合集番 S01E01.mkv"},
+		{Key: ep2, NewName: "合集番 S01E02.mkv"},
+	})
+	if err == nil || !apperrors.IsRetryable(err) {
+		t.Fatalf("expected retryable error, got: %v", err)
+	}
+	if len(rpc.moves) != 0 {
+		t.Fatalf("MoveFile should not be called when stage 1 failed, got %+v", rpc.moves)
+	}
+
+	delete(rpc.renameErrAt, ep2)
+	rpc.renames = nil
+	ep1Renamed := "/115open/Bangumi/合集番/Season 1/wrapper/合集番 S01E01.mkv"
+	if err := dl.RenameFiles(context.Background(), ref, []RenamePlan{
+		{Key: ep1Renamed, NewName: "合集番 S01E01.mkv"},
+		{Key: ep2, NewName: "合集番 S01E02.mkv"},
+	}); err != nil {
+		t.Fatalf("retry RenameFiles error: %v", err)
+	}
+	if len(rpc.renames) != 1 || rpc.renames[0].oldPath != ep2 {
+		t.Fatalf("retry should only call RenameFile for ep2, got %+v", rpc.renames)
+	}
+	if len(rpc.moves) != 1 || len(rpc.moves[0].paths) != 2 {
+		t.Fatalf("retry should move both files in one RPC, got %+v", rpc.moves)
+	}
+}
+
+func TestCloudDriveDownloader_RenameFilesIgnoresCleanupPermissionError(t *testing.T) {
 	rpc := &stubCloudDriveRenameRPC{
 		propErr: status.Error(codes.PermissionDenied, "view properties permission required"),
 	}
 	dl := newStubCloudDrive(rpc)
-	hash := "noperm"
-	dl.taskFolders[hash] = "/115open/Bangumi/Anime/Season 1"
+	ref := TorrentRef{
+		Hash:     "noperm",
+		SavePath: "Anime/Season 1",
+	}
 
 	oldPath := "/115open/Bangumi/Anime/Season 1/wrapper/raw.mkv"
-	if err := dl.Rename(context.Background(), hash, oldPath, "Anime S01E01.mkv"); err != nil {
-		t.Fatalf("cleanup permission error should not fail Rename, got: %v", err)
+	if err := dl.RenameFiles(context.Background(), ref, []RenamePlan{
+		{Key: oldPath, NewName: "Anime S01E01.mkv"},
+	}); err != nil {
+		t.Fatalf("cleanup permission error should not fail RenameFiles, got: %v", err)
 	}
 	if len(rpc.renames) != 1 || len(rpc.moves) != 1 {
 		t.Fatalf("expected rename and move to complete, got renames=%+v moves=%+v", rpc.renames, rpc.moves)
@@ -445,7 +534,7 @@ func TestCloudDriveDownloader_CheckRequiresExistingSavePath(t *testing.T) {
 	}
 }
 
-func TestCloudDriveDownloader_GetTorrentFilesReturnsErrorWhenMissing(t *testing.T) {
+func TestCloudDriveDownloader_ListFilesReturnsErrorWhenMissing(t *testing.T) {
 	rpc := &fakeCloudDriveRPC{
 		subReplies: map[string][]*clouddrive.SubFilesReply{
 			"/115open/Bangumi/TestAnime/Season 1": {
@@ -458,13 +547,15 @@ func TestCloudDriveDownloader_GetTorrentFilesReturnsErrorWhenMissing(t *testing.
 	dl.savePath = "/115open/Bangumi"
 	dl.cloudName = "115open"
 	dl.cloudAcctID = "uid-1"
-	dl.taskFolders["missinghash"] = "/115open/Bangumi/TestAnime/Season 1"
 	dl.offlineMeta["missinghash"] = cloudDriveOfflineMeta{
 		fileID: "fid-missing",
 		name:   "[ANi] Missing - 01.mkv",
 	}
 
-	files, err := dl.GetTorrentFiles(context.Background(), "missinghash")
+	files, err := dl.ListFiles(context.Background(), TorrentRef{
+		Hash:     "missinghash",
+		SavePath: "TestAnime/Season 1",
+	})
 	if err == nil {
 		t.Fatalf("expected error when downloaded entry is missing, got files=%v", files)
 	}

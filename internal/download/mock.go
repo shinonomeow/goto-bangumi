@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"sync"
 
@@ -42,7 +43,7 @@ func (d *MockDownloader) Init(config *conf.DownloaderConfig) error {
 
 	// 加载预置数据
 	for hash, info := range MockTorrentInfos {
-		files := MockFiles[hash]
+		files := append([]string(nil), MockFiles[hash]...)
 		status := info.Status
 		if status == DownloadStatusUnknown {
 			status = DownloadStatusCompleted
@@ -129,31 +130,44 @@ func (d *MockDownloader) ListTorrents(ctx context.Context) ([]*TorrentDownloadIn
 	return result, nil
 }
 
-// GetTorrentFiles 获取种子文件列表
-func (d *MockDownloader) GetTorrentFiles(ctx context.Context, hash string) ([]string, error) {
+// ListFiles 获取种子文件列表
+func (d *MockDownloader) ListFiles(ctx context.Context, ref TorrentRef) ([]TorrentFile, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
-	mt, ok := d.torrents[hash]
+	mt, ok := d.torrents[ref.Hash]
 	if !ok {
-		return []string{}, nil
+		return []TorrentFile{}, nil
 	}
-	return mt.files, nil
+	files := make([]TorrentFile, 0, len(mt.files))
+	for _, f := range mt.files {
+		files = append(files, TorrentFile{
+			Key:  f,
+			Name: path.Base(f),
+		})
+	}
+	return files, nil
 }
 
-// Rename 重命名种子文件
-func (d *MockDownloader) Rename(ctx context.Context, torrentHash, oldPath, newPath string) error {
+// RenameFiles 按计划批量重命名种子文件
+func (d *MockDownloader) RenameFiles(ctx context.Context, ref TorrentRef, plans []RenamePlan) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	mt, ok := d.torrents[torrentHash]
+	mt, ok := d.torrents[ref.Hash]
 	if !ok {
 		return nil
 	}
-	for i, f := range mt.files {
-		if f == oldPath {
-			mt.files[i] = newPath
-			break
+
+	for _, plan := range plans {
+		if plan.Key == plan.NewName {
+			continue
+		}
+		for i, f := range mt.files {
+			if f == plan.Key {
+				mt.files[i] = plan.NewName
+				break
+			}
 		}
 	}
 	return nil

@@ -49,9 +49,9 @@ func TestRename_SingleFile(t *testing.T) {
 	r.Rename(ctx, torrent, bangumi)
 
 	// 验证文件是否已重命名
-	files, err := dlClient.GetTorrentFiles(ctx, torrent.DownloadUID)
+	files, err := dlClient.ListFiles(ctx, download.TorrentRef{Hash: torrent.DownloadUID, SavePath: bangumi.SavePath()})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles() error = %v", err)
+		t.Fatalf("ListFiles() error = %v", err)
 	}
 
 	if len(files) != 1 {
@@ -59,8 +59,8 @@ func TestRename_SingleFile(t *testing.T) {
 	}
 
 	want := "我推的孩子 S02E26.mp4"
-	if files[0] != want {
-		t.Errorf("renamed file = %q, want %q", files[0], want)
+	if files[0].Key != want {
+		t.Errorf("renamed file = %q, want %q", files[0].Key, want)
 	}
 }
 
@@ -87,21 +87,21 @@ func TestRename_SingleFileWithYearAndGroup(t *testing.T) {
 	ctx := context.Background()
 	r.Rename(ctx, torrent, bangumi)
 
-	files, err := dlClient.GetTorrentFiles(ctx, torrent.DownloadUID)
+	files, err := dlClient.ListFiles(ctx, download.TorrentRef{Hash: torrent.DownloadUID, SavePath: bangumi.SavePath()})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles() error = %v", err)
+		t.Fatalf("ListFiles() error = %v", err)
 	}
 
-	// Dynamis One 不在已知字幕组列表中, parser 不会提取 group
-	want := "我推的孩子 (2024) S02E26.mp4"
-	if files[0] != want {
-		t.Errorf("renamed file = %q, want %q", files[0], want)
+	// Dynamis One 不在已知字幕组列表中, 但 parser 通过 fallback 取第一个 token 作为 group
+	want := "我推的孩子 (2024) S02E26 - Dynamis One.mp4"
+	if files[0].Key != want {
+		t.Errorf("renamed file = %q, want %q", files[0].Key, want)
 	}
 }
 
 func TestRename_MultipleFiles(t *testing.T) {
 	// 与游戏中心的少女异文化交流的故事, 12集合集
-	// 种子文件路径带目录前缀,Rename 应该取 filepath.Base 再生成新路径
+	// 种子文件路径带目录前缀,ListFiles 返回纯文件名 Name 供 Rename 解析生成新文件名
 	Init(&conf.BangumiRenameConfig{
 		Year:  false,
 		Group: false,
@@ -122,9 +122,9 @@ func TestRename_MultipleFiles(t *testing.T) {
 	ctx := context.Background()
 	r.Rename(ctx, torrent, bangumi)
 
-	files, err := dlClient.GetTorrentFiles(ctx, torrent.DownloadUID)
+	files, err := dlClient.ListFiles(ctx, download.TorrentRef{Hash: torrent.DownloadUID, SavePath: bangumi.SavePath()})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles() error = %v", err)
+		t.Fatalf("ListFiles() error = %v", err)
 	}
 
 	if len(files) != 12 {
@@ -134,7 +134,7 @@ func TestRename_MultipleFiles(t *testing.T) {
 	// 验证 12 集都存在且格式正确
 	seen := make(map[string]bool)
 	for _, f := range files {
-		seen[f] = true
+		seen[f.Key] = true
 	}
 	for ep := 1; ep <= 12; ep++ {
 		want := fmt.Sprintf("与游戏中心的少女异文化交流的故事 S01E%02d.mp4", ep)
@@ -166,7 +166,7 @@ func TestRename_WithOffset(t *testing.T) {
 	// 通过 Add 方法添加自定义种子
 	hash := "abc123test"
 	mockDownloader.AddMockTorrent(hash, &download.TorrentDownloadInfo{
-		SavePath:  "转生贵族靠鉴定技能一飞冲天/Season 2",
+		SavePath: "转生贵族靠鉴定技能一飞冲天/Season 2",
 		Status:   download.DownloadStatusCompleted,
 	}, []string{
 		"[ANi] 转生贵族靠鉴定技能一飞冲天 - 14 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4",
@@ -186,14 +186,14 @@ func TestRename_WithOffset(t *testing.T) {
 	ctx := context.Background()
 	r.Rename(ctx, torrent, bangumi)
 
-	files, err := dlClient.GetTorrentFiles(ctx, hash)
+	files, err := dlClient.ListFiles(ctx, download.TorrentRef{Hash: hash, SavePath: bangumi.SavePath()})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles() error = %v", err)
+		t.Fatalf("ListFiles() error = %v", err)
 	}
 
 	want := "转生贵族靠鉴定技能一飞冲天 S02E02.mp4"
-	if len(files) != 1 || files[0] != want {
-		t.Errorf("renamed file = %q, want %q", files, want)
+	if len(files) != 1 || files[0].Key != want {
+		t.Errorf("renamed file = %+v, want %q", files, want)
 	}
 }
 
@@ -216,14 +216,14 @@ func TestRename_NilBangumi_FallbackToGetBangumi(t *testing.T) {
 	// bangumi 传 nil, 应自动从 savePath "我推的孩子/Season 2" 解析出来
 	r.Rename(ctx, torrent, nil)
 
-	files, err := dlClient.GetTorrentFiles(ctx, torrent.DownloadUID)
+	files, err := dlClient.ListFiles(ctx, download.TorrentRef{Hash: torrent.DownloadUID})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles() error = %v", err)
+		t.Fatalf("ListFiles() error = %v", err)
 	}
 
 	want := "我推的孩子 S02E26.mp4"
-	if len(files) != 1 || files[0] != want {
-		t.Errorf("renamed file = %q, want %q", files[0], want)
+	if len(files) != 1 || files[0].Key != want {
+		t.Errorf("renamed file = %q, want %q", files[0].Key, want)
 	}
 }
 
@@ -249,7 +249,7 @@ func TestRename_SkipSameFilename(t *testing.T) {
 	alreadyRenamed := "败犬女主太多了 S01E02.mp4"
 	hash := "skip_same_test"
 	mockDownloader.AddMockTorrent(hash, &download.TorrentDownloadInfo{
-		SavePath:  "败犬女主太多了/Season 1",
+		SavePath: "败犬女主太多了/Season 1",
 		Status:   download.DownloadStatusCompleted,
 	}, []string{alreadyRenamed})
 
@@ -266,14 +266,14 @@ func TestRename_SkipSameFilename(t *testing.T) {
 	ctx := context.Background()
 	r.Rename(ctx, torrent, bangumi)
 
-	files, err := dlClient.GetTorrentFiles(ctx, hash)
+	files, err := dlClient.ListFiles(ctx, download.TorrentRef{Hash: hash, SavePath: bangumi.SavePath()})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles() error = %v", err)
+		t.Fatalf("ListFiles() error = %v", err)
 	}
 
 	// 文件名应保持不变
-	if files[0] != alreadyRenamed {
-		t.Errorf("file should not be renamed, got %q", files[0])
+	if files[0].Key != alreadyRenamed {
+		t.Errorf("file should not be renamed, got %q", files[0].Key)
 	}
 }
 
@@ -298,7 +298,7 @@ func TestRename_SkipPoint5(t *testing.T) {
 	point5File := "[LoliHouse] 关于我转生变成史莱姆这档事 第三季 / Tensei Shitara Slime Datta Ken 3rd Season - 17.5(65.5) [WebRip 1080p HEVC-10bit AAC][简繁内封字幕].mkv"
 	hash := "skip_point5_test"
 	mockDownloader.AddMockTorrent(hash, &download.TorrentDownloadInfo{
-		SavePath:  "关于我转生变成史莱姆这档事/Season 3",
+		SavePath: "关于我转生变成史莱姆这档事/Season 3",
 		Status:   download.DownloadStatusCompleted,
 	}, []string{point5File})
 
@@ -315,13 +315,13 @@ func TestRename_SkipPoint5(t *testing.T) {
 	ctx := context.Background()
 	r.Rename(ctx, torrent, bangumi)
 
-	files, err := dlClient.GetTorrentFiles(ctx, hash)
+	files, err := dlClient.ListFiles(ctx, download.TorrentRef{Hash: hash, SavePath: bangumi.SavePath()})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles() error = %v", err)
+		t.Fatalf("ListFiles() error = %v", err)
 	}
 
-	if len(files) != 1 || files[0] != point5File {
-		t.Errorf("0.5 episode file should not be renamed, got %q", files)
+	if len(files) != 1 || files[0].Key != point5File {
+		t.Errorf("0.5 episode file should not be renamed, got %+v", files)
 	}
 }
 
@@ -400,7 +400,7 @@ func TestRename_MixedSubGroups(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mockDownloader.AddMockTorrent(tt.hash, &download.TorrentDownloadInfo{
-				SavePath:  tt.bangumi.OfficialTitle + "/Season 1",
+				SavePath: tt.bangumi.OfficialTitle + "/Season 1",
 				Status:   download.DownloadStatusCompleted,
 			}, []string{tt.file})
 
@@ -413,13 +413,13 @@ func TestRename_MixedSubGroups(t *testing.T) {
 			ctx := context.Background()
 			r.Rename(ctx, torrent, tt.bangumi)
 
-			files, err := dlClient.GetTorrentFiles(ctx, tt.hash)
+			files, err := dlClient.ListFiles(ctx, download.TorrentRef{Hash: tt.hash, SavePath: tt.bangumi.SavePath()})
 			if err != nil {
-				t.Fatalf("GetTorrentFiles() error = %v", err)
+				t.Fatalf("ListFiles() error = %v", err)
 			}
 
-			if len(files) != 1 || files[0] != tt.wantFile {
-				t.Errorf("renamed file = %q, want %q", files[0], tt.wantFile)
+			if len(files) != 1 || files[0].Key != tt.wantFile {
+				t.Errorf("renamed file = %+v, want %q", files, tt.wantFile)
 			}
 		})
 	}

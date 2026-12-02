@@ -1168,7 +1168,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 // ============================================================================
 // Stage 5: 真实端到端验证改写后的 CloudDriveDownloader
 // 流程: Init -> Check -> Add(不存在的多级子目录) -> 轮询 ListTorrents ->
-//       GetTorrentFiles -> Rename -> Move(不存在的目标目录) -> Delete -> 清理沙箱
+//       ListFiles -> RenameFiles -> Move(不存在的目标目录) -> Delete -> 清理沙箱
 // ============================================================================
 
 func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
@@ -1250,26 +1250,32 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 		t.Fatalf("轮询超时，任务未完成")
 	}
 
-	// 5. GetTorrentFiles 获取落盘文件列表（不做未确认的延迟轮询，有问题直接暴露）
-	files, err := dl.GetTorrentFiles(ctx, trueHash)
+	// 5. ListFiles 获取落盘文件列表（不做未确认的延迟轮询，有问题直接暴露）
+	ref := TorrentRef{
+		Hash:     trueHash,
+		SavePath: "SPY x FAMILY/Season 3",
+	}
+	files, err := dl.ListFiles(ctx, ref)
 	if err != nil {
-		t.Fatalf("GetTorrentFiles 失败: %v", err)
+		t.Fatalf("ListFiles 失败: %v", err)
 	}
 	if len(files) == 0 {
-		t.Fatalf("GetTorrentFiles 未找到落盘文件")
+		t.Fatalf("ListFiles 未找到落盘文件")
 	}
-	t.Logf("[5. GetTorrentFiles] 找到 %d 个文件: %v", len(files), files)
+	t.Logf("[5. ListFiles] 找到 %d 个文件: %+v", len(files), files)
 
-	// 6. Rename 重命名视频文件（115open 单文件外壳目录应自动拍平到季目录并清理空外壳）
-	oldPath := files[0]
+	// 6. RenameFiles 重命名视频文件（115open 单文件外壳目录应自动拍平到季目录并清理空外壳）
+	oldPath := files[0].Key
 	oldDir := path.Dir(oldPath)
 	targetDir := path.Join(dl.savePath, "SPY x FAMILY/Season 3")
 	newFileName := "SPY x FAMILY S03E41.mkv"
-	if err := dl.Rename(ctx, trueHash, oldPath, newFileName); err != nil {
-		t.Fatalf("Rename(%s -> %s) 失败: %v", oldPath, newFileName, err)
+	if err := dl.RenameFiles(ctx, ref, []RenamePlan{
+		{Key: files[0].Key, NewName: newFileName},
+	}); err != nil {
+		t.Fatalf("RenameFiles(%s -> %s) 失败: %v", oldPath, newFileName, err)
 	}
 	renamedPath := path.Join(targetDir, newFileName)
-	t.Logf("[6. Rename] 成功: %s -> %s", oldPath, renamedPath)
+	t.Logf("[6. RenameFiles] 成功: %s -> %s", oldPath, renamedPath)
 
 	findByPath := func(p string) (*clouddrive.CloudDriveFile, error) {
 		env.wait()

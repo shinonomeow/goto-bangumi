@@ -222,6 +222,99 @@ func TestQBittorrentDownloader_CheckEmptyToken(t *testing.T) {
 	}
 }
 
+func TestQBittorrentDownloader_AddResolvesRelativeSavePath(t *testing.T) {
+	var gotSavePath string
+	dl := newTestQBDownloader(t, "secret-api-key", func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("ParseForm error: %v", err)
+		}
+		gotSavePath = r.FormValue("savepath")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     http.StatusText(http.StatusOK),
+			Header:     make(http.Header),
+			Body:       io.NopCloser(bytes.NewReader([]byte("Ok."))),
+		}, nil
+	})
+	dl.config.SavePath = "/downloads/Bangumi"
+
+	hash, err := dl.Add(context.Background(), &TorrentInfo{
+		Hash:      "AABB11223344556677889900AABB112233445566",
+		MagnetURI: "magnet:?xt=urn:btih:aabb11223344556677889900aabb112233445566",
+	}, "败犬女主太多了 (2024)/Season 1")
+	if err != nil {
+		t.Fatalf("Add error: %v", err)
+	}
+	if hash != "aabb11223344556677889900aabb112233445566" {
+		t.Errorf("hash = %q", hash)
+	}
+	want := "/downloads/Bangumi/败犬女主太多了 (2024)/Season 1"
+	if gotSavePath != want {
+		t.Errorf("savepath = %q, want %q", gotSavePath, want)
+	}
+}
+
+func TestQBittorrentDownloader_ListFilesAndRenameFiles(t *testing.T) {
+	type renameCall struct {
+		hash, oldPath, newPath string
+	}
+	var renameCalls []renameCall
+
+	dl := newTestQBDownloader(t, "secret-api-key", func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case qbAPIGetFiles:
+			resp := []qbTorrentFile{
+				{Name: "合集目录/ep01.mkv"},
+				{Name: "败犬女主太多了 S01E02.mkv"},
+			}
+			data, _ := json.Marshal(resp)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     http.StatusText(http.StatusOK),
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader(data)),
+			}, nil
+		case qbAPIRenameFile:
+			if err := r.ParseForm(); err != nil {
+				t.Fatalf("ParseForm error: %v", err)
+			}
+			renameCalls = append(renameCalls, renameCall{
+				hash:    r.FormValue("hash"),
+				oldPath: r.FormValue("oldPath"),
+				newPath: r.FormValue("newPath"),
+			})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     http.StatusText(http.StatusOK),
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(nil)),
+			}, nil
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+			return nil, nil
+		}
+	})
+
+	ref := TorrentRef{Hash: "hash-qb-1", SavePath: "败犬女主太多了/Season 1"}
+	files, err := dl.ListFiles(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("ListFiles error: %v", err)
+	}
+	if len(files) != 2 || files[0].Key != "合集目录/ep01.mkv" || files[0].Name != "ep01.mkv" {
+		t.Fatalf("ListFiles = %+v", files)
+	}
+
+	if err := dl.RenameFiles(context.Background(), ref, []RenamePlan{
+		{Key: files[0].Key, NewName: "败犬女主太多了 S01E01.mkv"},
+		{Key: files[1].Key, NewName: "败犬女主太多了 S01E02.mkv"}, // 已同名且在根目录，应跳过
+	}); err != nil {
+		t.Fatalf("RenameFiles error: %v", err)
+	}
+	if len(renameCalls) != 1 || renameCalls[0].oldPath != "合集目录/ep01.mkv" || renameCalls[0].newPath != "败犬女主太多了 S01E01.mkv" {
+		t.Fatalf("renameCalls = %+v", renameCalls)
+	}
+}
+
 type fakeSubFilesStream struct {
 	grpc.ClientStream
 	replies []*clouddrive.SubFilesReply
@@ -334,7 +427,6 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 	dl.savePath = "/115open/Bangumi"
 	dl.cloudName = "115open"
 	dl.cloudAcctID = "uid-1"
-	dl.taskFolders["1111222233334444555566667777888899990000"] = "/115open/Bangumi/TestAnime/Season 1"
 
 	ctx := context.Background()
 	items, err := dl.ListTorrents(ctx)
@@ -357,14 +449,14 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 		t.Errorf("items[0] = %+v, want downloading/eta=-1", items[0])
 	}
 	if items[0].SavePath != "/115open/Bangumi" {
-		t.Errorf("items[0].SavePath = %q, want fallback savePath", items[0].SavePath)
+		t.Errorf("items[0].SavePath = %q, want configured savePath", items[0].SavePath)
 	}
 
-	// 2. OFFLINE_FINISHED -> 完成且命中 taskFolders
+	// 2. OFFLINE_FINISHED -> 完成
 	if items[1].Status != DownloadStatusCompleted || items[1].ETA != 0 {
 		t.Errorf("items[1] = %+v, want completed", items[1])
 	}
-	if items[1].SavePath != "/115open/Bangumi/TestAnime/Season 1" {
+	if items[1].SavePath != "/115open/Bangumi" {
 		t.Errorf("items[1].SavePath = %q", items[1].SavePath)
 	}
 
@@ -373,17 +465,21 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 		t.Errorf("items[2].Status = %d, want DownloadStatusError", items[2].Status)
 	}
 
-	// 4. 随后调 GetTorrentFiles 应复用 ListTorrents 缓存的 FileId，不再触发 ListAllOfflineFiles
+	// 4. 随后调 ListFiles 直接用 TorrentRef.SavePath 定位季目录（无内存目录缓存依赖），并复用 ListTorrents 缓存的 FileId
 	beforeCalls := rpc.listCalls.Load()
-	files, err := dl.GetTorrentFiles(ctx, "1111222233334444555566667777888899990000")
+	files, err := dl.ListFiles(ctx, TorrentRef{
+		Hash:     "1111222233334444555566667777888899990000",
+		SavePath: "TestAnime/Season 1",
+	})
 	if err != nil {
-		t.Fatalf("GetTorrentFiles error: %v", err)
+		t.Fatalf("ListFiles error: %v", err)
 	}
 	if afterCalls := rpc.listCalls.Load(); afterCalls != beforeCalls {
-		t.Errorf("GetTorrentFiles unexpectedly called ListAllOfflineFiles (%d -> %d)", beforeCalls, afterCalls)
+		t.Errorf("ListFiles unexpectedly called ListAllOfflineFiles (%d -> %d)", beforeCalls, afterCalls)
 	}
-	wantFile := "/115open/Bangumi/TestAnime/Season 1/[ANi] 已完成 - 02.mkv/[ANi] 已完成 - 02.mkv"
-	if len(files) != 1 || files[0] != wantFile {
-		t.Errorf("GetTorrentFiles = %v, want [%q]", files, wantFile)
+	wantKey := "/115open/Bangumi/TestAnime/Season 1/[ANi] 已完成 - 02.mkv/[ANi] 已完成 - 02.mkv"
+	wantName := "[ANi] 已完成 - 02.mkv"
+	if len(files) != 1 || files[0].Key != wantKey || files[0].Name != wantName {
+		t.Errorf("ListFiles = %+v, want [{Key:%q Name:%q}]", files, wantKey, wantName)
 	}
 }

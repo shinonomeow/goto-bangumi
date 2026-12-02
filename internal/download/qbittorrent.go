@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -134,6 +135,17 @@ func (d *QBittorrentDownloader) endpoint(path string, query url.Values) string {
 	return u
 }
 
+// resolvePath 将入参路径解析为 qBittorrent 保存路径：空路径回退配置的 SavePath，相对路径拼接到 SavePath 下。
+func (d *QBittorrentDownloader) resolvePath(p string) string {
+	if p == "" {
+		return d.config.SavePath
+	}
+	if strings.HasPrefix(p, "/") {
+		return path.Clean(p)
+	}
+	return path.Join(d.config.SavePath, p)
+}
+
 // Check 检查连通性和 API key 是否可用 (需要 qBittorrent 5.2.0+)
 func (d *QBittorrentDownloader) Check(ctx context.Context) error {
 	if strings.TrimSpace(d.config.Token) == "" {
@@ -147,30 +159,33 @@ func (d *QBittorrentDownloader) Check(ctx context.Context) error {
 	return nil
 }
 
-// GetTorrentFiles 获取种子文件列表
-func (d *QBittorrentDownloader) GetTorrentFiles(ctx context.Context, hash string) ([]string, error) {
-	body, err := d.client.Get(ctx, d.endpoint(qbAPIGetFiles, url.Values{"hash": {hash}}))
+// ListFiles 获取种子文件列表（qBittorrent 仅依赖 ref.Hash，Key 为相对种子目录路径）
+func (d *QBittorrentDownloader) ListFiles(ctx context.Context, ref TorrentRef) ([]TorrentFile, error) {
+	body, err := d.client.Get(ctx, d.endpoint(qbAPIGetFiles, url.Values{"hash": {ref.Hash}}))
 	if err != nil {
 		// 404 表示种子不存在，network 已标记为 ErrNotFound，直接报错暴露问题而非静默返回空列表
-		return nil, fmt.Errorf("[qBittorrent] 获取文件列表 (hash=%s): %w", hash, err)
+		return nil, fmt.Errorf("[qBittorrent] 获取文件列表 (hash=%s): %w", ref.Hash, err)
 	}
 
 	respText := string(body)
 	if strings.Contains(respText, "Not Found") {
-		return nil, fmt.Errorf("[qBittorrent] 找不到种子: %s", hash)
+		return nil, fmt.Errorf("[qBittorrent] 找不到种子: %s", ref.Hash)
 	}
 
-	slog.Debug("[qBittorrent] 获取种子文件列表响应", "hash", hash, "response", respText)
+	slog.Debug("[qBittorrent] 获取种子文件列表响应", "hash", ref.Hash, "response", respText)
 	var files []qbTorrentFile
 	if err := json.Unmarshal(body, &files); err != nil {
 		return nil, fmt.Errorf("解析文件列表失败: %w", err)
 	}
 
-	fileNames := make([]string, 0, len(files))
+	result := make([]TorrentFile, 0, len(files))
 	for _, file := range files {
-		fileNames = append(fileNames, file.Name)
+		result = append(result, TorrentFile{
+			Key:  file.Name,
+			Name: path.Base(file.Name),
+		})
 	}
-	return fileNames, nil
+	return result, nil
 }
 
 // ListTorrents 批量获取 GotoBangumi 分类下所有种子的状态列表
@@ -208,9 +223,10 @@ func (d *QBittorrentDownloader) ListTorrents(ctx context.Context) ([]*TorrentDow
 
 // Add 添加种子
 func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo, savePath string) (string, error) {
-	// 准备基础表单数据
+	// 准备基础表单数据（savePath 支持相对配置根目录的子路径或绝对路径）
+	resolvedPath := d.resolvePath(savePath)
 	data := map[string]string{
-		"savepath": savePath,
+		"savepath": resolvedPath,
 		"category": qbCategory,
 		"paused":   "false",
 		"autoTMM":  "false",
@@ -236,7 +252,7 @@ func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *TorrentInf
 
 	respText := strings.ToLower(string(body))
 	if strings.Contains(respText, "fail") {
-		slog.Debug("[qBittorrent] 添加种子失败, 种子重复", "savepath", savePath, "response", respText)
+		slog.Debug("[qBittorrent] 添加种子失败, 种子重复", "savepath", resolvedPath, "response", respText)
 		return "", fmt.Errorf("[qBittorrent] 添加种子失败: %s", respText)
 	}
 
@@ -255,16 +271,22 @@ func (d *QBittorrentDownloader) Delete(ctx context.Context, hashes []string) err
 	return nil
 }
 
-// Rename 重命名种子文件
-func (d *QBittorrentDownloader) Rename(ctx context.Context, torrentHash, oldPath, newPath string) error {
-	_, err := d.client.PostForm(ctx, d.endpoint(qbAPIRenameFile, nil), map[string]string{
-		"hash":    torrentHash,
-		"oldPath": oldPath,
-		"newPath": newPath,
-	})
-	if err != nil {
-		// 409 表示目标文件已存在，network 不打标签，任务终止；状态码保留在错误信息中
-		return fmt.Errorf("[qBittorrent] 重命名 (%s -> %s): %w", oldPath, newPath, err)
+// RenameFiles 按计划批量重命名种子文件（已在种子根目录且同名的跳过）
+func (d *QBittorrentDownloader) RenameFiles(ctx context.Context, ref TorrentRef, plans []RenamePlan) error {
+	for _, plan := range plans {
+		if plan.Key == plan.NewName {
+			continue
+		}
+
+		_, err := d.client.PostForm(ctx, d.endpoint(qbAPIRenameFile, nil), map[string]string{
+			"hash":    ref.Hash,
+			"oldPath": plan.Key,
+			"newPath": plan.NewName,
+		})
+		if err != nil {
+			// 409 表示目标文件已存在，network 不打标签，任务终止；状态码保留在错误信息中
+			return fmt.Errorf("[qBittorrent] 重命名 (%s -> %s): %w", plan.Key, plan.NewName, err)
+		}
 	}
 	return nil
 }

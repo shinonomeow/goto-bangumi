@@ -9,42 +9,243 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"goto-bangumi/internal/conf"
+	"goto-bangumi/internal/database"
+	"goto-bangumi/internal/logger"
+	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/network"
+	"goto-bangumi/internal/notification"
+	"goto-bangumi/internal/poster"
+	"goto-bangumi/internal/refresh"
+	"goto-bangumi/internal/rss"
 )
 
 const (
 	defaultPort       = 7892
+	defaultVersion    = "0.1.0"
 	readHeaderTimeout = 10 * time.Second
 	shutdownTimeout   = 5 * time.Second
 )
+
+// ProgramController 抽象后台运行管理器的控制能力，便于 API 层解耦与单测替换。
+type ProgramController interface {
+	IsRunning() bool
+	Start(ctx context.Context) error
+	Stop(ctx context.Context) error
+	Reload(ctx context.Context) error
+	CheckDownloader(ctx context.Context) error
+	RefreshAllRSS(ctx context.Context) error
+	RefreshRSS(ctx context.Context, item *model.RSSItem) error
+	DeleteDownloads(ctx context.Context, hashes []string) error
+	SubmitDownload(ctx context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error
+}
+
+// Option 配置 Server 的可选依赖。
+type Option func(*Server)
+
+// WithDB 注入数据库实例。
+func WithDB(db *database.DB) Option {
+	return func(s *Server) { s.db = db }
+}
+
+// WithProgram 注入后台程序控制器。
+func WithProgram(p ProgramController) Option {
+	return func(s *Server) { s.program = p }
+}
+
+// WithPosterStore 注入海报缓存实例。
+func WithPosterStore(store *poster.Store) Option {
+	return func(s *Server) { s.posterStore = store }
+}
+
+// WithConfigStore 注入配置读取与更新回调（默认使用 internal/conf）。
+func WithConfigStore(get func() *model.Config, update func(func(*model.Config)) error) Option {
+	return func(s *Server) {
+		if get != nil {
+			s.getConfig = get
+		}
+		if update != nil {
+			s.updateConfig = update
+		}
+	}
+}
+
+// WithLogStore 注入日志读取与清空回调（默认使用 internal/logger）。
+func WithLogStore(read func() (string, error), clear func() error) Option {
+	return func(s *Server) {
+		if read != nil {
+			s.readLog = read
+		}
+		if clear != nil {
+			s.clearLog = clear
+		}
+	}
+}
+
+// WithTestNotifier 注入测试通知回调（默认使用 internal/notification.SendTest）。
+func WithTestNotifier(fn func(ctx context.Context, cfg *model.NotificationConfig) error) Option {
+	return func(s *Server) {
+		if fn != nil {
+			s.testNotify = fn
+		}
+	}
+}
+
+// WithRSSGetter 注入 RSS 拉取客户端（默认动态使用 network.Default()）。
+func WithRSSGetter(getter rss.Getter) Option {
+	return func(s *Server) { s.rssGetter = getter }
+}
+
+// WithTorrentAnalyser 注入种子元信息解析回调（默认使用 refresh.TorrentToBangumi）。
+func WithTorrentAnalyser(fn func(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error)) Option {
+	return func(s *Server) {
+		if fn != nil {
+			s.analyseTorrent = fn
+		}
+	}
+}
+
+// WithShutdown 注入优雅关闭主进程的回调。
+func WithShutdown(fn func()) Option {
+	return func(s *Server) { s.shutdown = fn }
+}
+
+// WithVersion 设置返回给前端的版本号。
+func WithVersion(version string) Option {
+	return func(s *Server) {
+		if version != "" {
+			s.version = version
+		}
+	}
+}
 
 // Server 负责托管后端 API 与内嵌前端静态资源。
 type Server struct {
 	mux        *http.ServeMux
 	httpServer *http.Server
+
+	auth         *authManager
+	db           *database.DB
+	program      ProgramController
+	posterStore  *poster.Store
+	getConfig    func() *model.Config
+	updateConfig func(func(*model.Config)) error
+	readLog      func() (string, error)
+	clearLog     func() error
+	testNotify     func(ctx context.Context, cfg *model.NotificationConfig) error
+	analyseTorrent func(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error)
+	rssGetter      rss.Getter
+	shutdown       func()
+	version        string
 }
 
-// NewServer 创建 HTTP 服务器。
+// NewServer 创建 HTTP 服务器并注册业务 API 与前端静态资源路由。
 // port 小于等于 0 时回退为默认端口 7892；webuiFS 为 nil 时不挂载前端静态资源。
-func NewServer(port int, webuiFS fs.FS) *Server {
+func NewServer(port int, webuiFS fs.FS, opts ...Option) *Server {
 	if port <= 0 {
 		port = defaultPort
 	}
 
 	mux := http.NewServeMux()
-	// 未匹配的 /api/ 路径直接返回 404，避免落入前端静态文件路由
-	mux.HandleFunc("/api/", http.NotFound)
-
-	if webuiFS != nil {
-		mux.Handle("/", http.FileServerFS(webuiFS))
-	}
-
-	return &Server{
-		mux: mux,
+	s := &Server{
+		mux:            mux,
+		auth:           newAuthManager(),
+		posterStore:    poster.Default(),
+		getConfig:      conf.Get,
+		updateConfig:   conf.Update,
+		readLog:        logger.ReadLog,
+		clearLog:       logger.ClearLog,
+		testNotify:     notification.SendTest,
+		analyseTorrent: refresh.TorrentToBangumi,
+		version:        defaultVersion,
 		httpServer: &http.Server{
 			Addr:              fmt.Sprintf(":%d", port),
 			Handler:           mux,
 			ReadHeaderTimeout: readHeaderTimeout,
 		},
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+
+	s.registerRoutes(webuiFS)
+	return s
+}
+
+func (s *Server) getRSSGetter() rss.Getter {
+	if s.rssGetter != nil {
+		return s.rssGetter
+	}
+	return network.Default()
+}
+
+func (s *Server) registerRoutes(webuiFS fs.FS) {
+	// 未匹配的 /api/ 路径直接返回 404，避免落入前端静态文件路由
+	s.mux.HandleFunc("/api/", http.NotFound)
+
+	// 1. 认证（仅密码，存储在配置中）
+	s.mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	s.mux.HandleFunc("GET /api/v1/auth/refresh_token", s.requireAuth(s.handleRefreshToken))
+	s.mux.HandleFunc("GET /api/v1/auth/logout", s.requireAuth(s.handleLogout))
+	s.mux.HandleFunc("POST /api/v1/auth/update", s.requireAuth(s.handleUpdatePassword))
+
+	// 2. 程序控制与状态检查
+	s.mux.HandleFunc("GET /api/v1/status", s.requireAuth(s.handleProgramStatus))
+	s.mux.HandleFunc("GET /api/v1/start", s.requireAuth(s.handleProgramStart))
+	s.mux.HandleFunc("GET /api/v1/stop", s.requireAuth(s.handleProgramStop))
+	s.mux.HandleFunc("GET /api/v1/restart", s.requireAuth(s.handleProgramRestart))
+	s.mux.HandleFunc("GET /api/v1/shutdown", s.requireAuth(s.handleProgramShutdown))
+	s.mux.HandleFunc("GET /api/v1/check/downloader", s.requireAuth(s.handleCheckDownloader))
+
+	// 3. 日志
+	s.mux.HandleFunc("GET /api/v1/log", s.requireAuth(s.handleGetLog))
+	s.mux.HandleFunc("GET /api/v1/log/clear", s.requireAuth(s.handleClearLog))
+
+	// 4. 配置
+	s.mux.HandleFunc("GET /api/v1/config/get", s.requireAuth(s.handleGetConfig))
+	s.mux.HandleFunc("PATCH /api/v1/config/update", s.requireAuth(s.handleUpdateConfig))
+	s.mux.HandleFunc("POST /api/v1/config/test_notify", s.requireAuth(s.handleTestNotification))
+
+	// 5. RSS 订阅管理
+	s.mux.HandleFunc("GET /api/v1/rss", s.requireAuth(s.handleListRSS))
+	s.mux.HandleFunc("POST /api/v1/rss/add", s.requireAuth(s.handleAddRSS))
+	s.mux.HandleFunc("PATCH /api/v1/rss/update/{rss_id}", s.requireAuth(s.handleUpdateRSS))
+	s.mux.HandleFunc("DELETE /api/v1/rss/delete/{rss_id}", s.requireAuth(s.handleDeleteRSS))
+	s.mux.HandleFunc("POST /api/v1/rss/delete/many", s.requireAuth(s.handleDeleteRSSMany))
+	s.mux.HandleFunc("PATCH /api/v1/rss/disable/{rss_id}", s.requireAuth(s.handleDisableRSS))
+	s.mux.HandleFunc("POST /api/v1/rss/disable/many", s.requireAuth(s.handleDisableRSSMany))
+	s.mux.HandleFunc("POST /api/v1/rss/enable/many", s.requireAuth(s.handleEnableRSSMany))
+	s.mux.HandleFunc("GET /api/v1/rss/refresh/all", s.requireAuth(s.handleRefreshAllRSS))
+	s.mux.HandleFunc("GET /api/v1/rss/refresh/{rss_id}", s.requireAuth(s.handleRefreshRSS))
+	s.mux.HandleFunc("GET /api/v1/rss/torrent/{rss_id}", s.requireAuth(s.handleGetRSSTorrents))
+	s.mux.HandleFunc("POST /api/v1/rss/analysis", s.requireAuth(s.handleAnalysisRSS))
+	s.mux.HandleFunc("POST /api/v1/rss/collect", s.requireAuth(s.handleCollectRSS))
+	s.mux.HandleFunc("POST /api/v1/rss/subscribe", s.requireAuth(s.handleSubscribeRSS))
+
+	// 6. 番剧管理与海报服务
+	s.mux.HandleFunc("GET /api/v1/bangumi/get/all", s.requireAuth(s.handleGetAllBangumi))
+	s.mux.HandleFunc("GET /api/v1/bangumi/get/{id}", s.requireAuth(s.handleGetBangumi))
+	s.mux.HandleFunc("PATCH /api/v1/bangumi/update/{id}", s.requireAuth(s.handleUpdateBangumi))
+	s.mux.HandleFunc("DELETE /api/v1/bangumi/delete/many", s.requireAuth(s.handleDeleteBangumiMany))
+	s.mux.HandleFunc("DELETE /api/v1/bangumi/delete/{id}", s.requireAuth(s.handleDeleteBangumi))
+	s.mux.HandleFunc("DELETE /api/v1/bangumi/disable/many", s.requireAuth(s.handleDisableBangumiMany))
+	s.mux.HandleFunc("DELETE /api/v1/bangumi/disable/{id}", s.requireAuth(s.handleDisableBangumi))
+	s.mux.HandleFunc("GET /api/v1/bangumi/enable/{id}", s.requireAuth(s.handleEnableBangumi))
+	s.mux.HandleFunc("GET /api/v1/bangumi/reset/all", s.requireAuth(s.handleResetAllBangumi))
+	s.mux.HandleFunc("GET /api/v1/bangumi/refresh/poster/all", s.requireAuth(s.handleRefreshPosters))
+	s.mux.HandleFunc("GET /api/v1/bangumi/posters/{id}", s.requireAuth(s.handleGetPoster))
+
+	// 7. 种子管理
+	s.mux.HandleFunc("GET /api/v1/torrent/get_all", s.requireAuth(s.handleGetAllTorrents))
+	s.mux.HandleFunc("POST /api/v1/torrent/download", s.requireAuth(s.handleDownloadTorrent))
+	s.mux.HandleFunc("POST /api/v1/torrent/delete", s.requireAuth(s.handleDeleteTorrent))
+	s.mux.HandleFunc("POST /api/v1/torrent/disable", s.requireAuth(s.handleDisableTorrent))
+
+	if webuiFS != nil {
+		s.mux.Handle("/", http.FileServerFS(webuiFS))
 	}
 }
 

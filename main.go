@@ -65,6 +65,8 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 
 	// 提取内嵌的前端构建产物目录（设置了 GB_DEBUG 环境变量时跳过加载前端）
 	distFS, err := loadWebUIFS()
@@ -81,8 +83,12 @@ func run() error {
 
 	// 启动可热重载的后台任务与常驻 API/WebUI 服务器，任一退出报错会自动取消另一方并等待全部收尾
 	program := core.NewProgram(db)
-	server := api.NewServer(cfg.Program.WebuiPort, distFS)
-	g, gctx := errgroup.WithContext(ctx)
+	server := api.NewServer(cfg.Program.WebuiPort, distFS,
+		api.WithDB(db),
+		api.WithProgram(program),
+		api.WithShutdown(cancelRun),
+	)
+	g, gctx := errgroup.WithContext(runCtx)
 	g.Go(func() error {
 		return program.Run(gctx)
 	})

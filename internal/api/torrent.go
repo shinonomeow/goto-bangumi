@@ -1,0 +1,457 @@
+package api
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+
+	"gorm.io/gorm"
+
+	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/refresh"
+	"goto-bangumi/internal/rss"
+)
+
+type subscribeRequest struct {
+	Data bangumiDTO `json:"data"`
+	RSS  rssDTO     `json:"rss"`
+}
+
+func dtoToBangumi(dto bangumiDTO, epsCollect bool) *model.Bangumi {
+	season := dto.Season
+	if season <= 0 {
+		season = 1
+	}
+	b := &model.Bangumi{
+		OfficialTitle: strings.TrimSpace(dto.OfficialTitle),
+		Year:          strings.TrimSpace(dto.Year),
+		Season:        season,
+		RSSLink:       strings.TrimSpace(dto.RSSLink),
+		EpsCollect:    epsCollect || dto.EpsCollect,
+		Offset:        dto.Offset,
+		IncludeFilter: dto.IncludeFilter,
+		ExcludeFilter: dto.ExcludeFilter,
+		Parse:         "tmdb",
+	}
+	if strings.HasPrefix(dto.PosterLink, "http://") || strings.HasPrefix(dto.PosterLink, "https://") {
+		b.PosterLink = dto.PosterLink
+	}
+	titleRaw := strings.TrimSpace(dto.TitleRaw)
+	if titleRaw == "" {
+		titleRaw = b.OfficialTitle
+	}
+	if titleRaw != "" || dto.GroupName != "" {
+		b.EpisodeMetadata = []model.EpisodeMetadata{
+			{
+				Title:      titleRaw,
+				Season:     season,
+				SeasonRaw:  dto.SeasonRaw,
+				Group:      dto.GroupName,
+				Resolution: dto.DPI,
+				Source:     dto.Source,
+				Sub:        dto.Subtitle,
+			},
+		}
+	}
+	return b
+}
+
+// handleAnalysisRSS 解析单个非聚合 RSS，返回预览用的番剧规则。
+func (s *Server) handleAnalysisRSS(w http.ResponseWriter, r *http.Request) {
+	var body rssDTO
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusNotAcceptable, "Invalid RSS payload", "RSS 参数格式错误")
+		return
+	}
+	link := strings.TrimSpace(body.URL)
+	if link == "" {
+		writeError(w, http.StatusNotAcceptable, "RSS URL is required", "RSS 链接不能为空")
+		return
+	}
+
+	torrents, err := rss.GetTorrents(r.Context(), s.getRSSGetter(), link)
+	if err != nil {
+		slog.Error("[api] 解析 RSS 获取种子失败", "url", link, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to fetch RSS feed", "拉取 RSS 失败")
+		return
+	}
+	if len(torrents) == 0 {
+		writeError(w, http.StatusNotAcceptable, "No torrents found in RSS", "RSS 中未找到任何种子")
+		return
+	}
+
+	b, err := s.analyseTorrent(r.Context(), torrents[0], link)
+	if err != nil {
+		slog.Error("[api] 解析番剧元数据失败", "url", link, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to analyse RSS bangumi", "解析番剧信息失败")
+		return
+	}
+	if body.Parser != "" {
+		b.Parse = body.Parser
+	}
+	writeJSON(w, http.StatusOK, bangumiToDTO(b))
+}
+
+// handleCollectRSS 旧番收集：保存番剧规则并立即拉取该 RSS 符合过滤条件的全部新种子推送下载。
+func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil || s.program == nil {
+		writeError(w, http.StatusInternalServerError, "Service not available", "后台服务未初始化")
+		return
+	}
+	var body bangumiDTO
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusNotAcceptable, "Invalid bangumi payload", "番剧规则参数格式错误")
+		return
+	}
+	if strings.TrimSpace(body.RSSLink) == "" {
+		writeError(w, http.StatusNotAcceptable, "RSS link is required", "RSS 链接不能为空")
+		return
+	}
+
+	b := dtoToBangumi(body, true)
+	if err := s.db.CreateBangumi(b); err != nil {
+		slog.Error("[api] 收集旧番保存番剧失败", "title", b.OfficialTitle, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to save bangumi", "保存番剧规则失败")
+		return
+	}
+
+	torrents, err := rss.GetTorrents(r.Context(), s.getRSSGetter(), b.RSSLink)
+	if err != nil {
+		slog.Error("[api] 收集旧番获取种子失败", "url", b.RSSLink, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to fetch RSS torrents", "获取 RSS 种子失败")
+		return
+	}
+	newTorrents, err := s.db.CheckNewTorrents(r.Context(), torrents)
+	if err != nil {
+		slog.Error("[api] 收集旧番检查新种子失败", "error", err)
+		writeError(w, http.StatusInternalServerError, "Failed to check torrents", "检查新种子失败")
+		return
+	}
+
+	for _, t := range newTorrents {
+		if !refresh.FilterTorrent(t, b.IncludeFilter, b.ExcludeFilter) {
+			continue
+		}
+		t.BangumiID = b.ID
+		t.Bangumi = b
+		if err := s.db.CreateTorrent(r.Context(), t); err != nil {
+			slog.Warn("[api] 保存种子失败", "link", t.Link, "error", err)
+			continue
+		}
+		if err := s.program.SubmitDownload(r.Context(), t, b); err != nil {
+			slog.Error("[api] 提交收集下载任务失败", "link", t.Link, "error", err)
+			writeError(w, http.StatusNotAcceptable, "Failed to submit download task", "提交下载任务失败")
+			return
+		}
+	}
+	writeSuccess(w, "Collection started.", "已开始收集旧番。")
+}
+
+// handleSubscribeRSS 新番订阅：保存番剧规则与 RSS 订阅项，并触发一次即时刷新。
+func (s *Server) handleSubscribeRSS(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
+		return
+	}
+	var body subscribeRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusNotAcceptable, "Invalid subscribe payload", "订阅参数格式错误")
+		return
+	}
+
+	link := strings.TrimSpace(body.RSS.URL)
+	if link == "" {
+		link = strings.TrimSpace(body.Data.RSSLink)
+	}
+	if link == "" {
+		writeError(w, http.StatusNotAcceptable, "RSS URL is required", "RSS 链接不能为空")
+		return
+	}
+	body.Data.RSSLink = link
+
+	b := dtoToBangumi(body.Data, false)
+	if body.RSS.Parser != "" {
+		b.Parse = body.RSS.Parser
+	}
+	if err := s.db.CreateBangumi(b); err != nil {
+		slog.Error("[api] 订阅新番保存番剧失败", "title", b.OfficialTitle, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to save bangumi", "保存番剧规则失败")
+		return
+	}
+
+	rssName := strings.TrimSpace(body.RSS.Name)
+	if rssName == "" {
+		rssName = b.OfficialTitle
+	}
+	if rssName == "" {
+		rssName = link
+	}
+	parserName := strings.TrimSpace(body.RSS.Parser)
+	if parserName == "" {
+		parserName = "tmdb"
+	}
+
+	rssItem, err := s.db.GetRSSByURL(r.Context(), link)
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			slog.Error("[api] 查询 RSS 失败", "url", link, "error", err)
+			writeError(w, http.StatusInternalServerError, "Failed to query RSS", "查询 RSS 失败")
+			return
+		}
+		rssItem = &model.RSSItem{
+			Name:          rssName,
+			Link:          link,
+			Aggregate:     body.RSS.Aggregate,
+			Parse:         parserName,
+			IncludeFilter: body.RSS.IncludeFilter,
+			ExcludeFilter: body.RSS.ExcludeFilter,
+			Enabled:       true,
+		}
+		if err := s.db.CreateRSS(r.Context(), rssItem); err != nil {
+			slog.Error("[api] 保存 RSS 失败", "url", link, "error", err)
+			writeError(w, http.StatusNotAcceptable, "Failed to save RSS", "保存 RSS 失败")
+			return
+		}
+	} else if !rssItem.Enabled {
+		rssItem.Enabled = true
+		_ = s.db.SetRSSEnabled(r.Context(), rssItem.ID, true)
+	}
+
+	if s.program != nil && s.program.IsRunning() {
+		if err := s.program.RefreshRSS(r.Context(), rssItem); err != nil {
+			slog.Warn("[api] 订阅后立即刷新 RSS 失败", "url", link, "error", err)
+		}
+	}
+
+	writeSuccess(w, "Subscribed successfully.", "订阅成功。")
+}
+
+func parseBangumiIDQuery(r *http.Request) (uint, error) {
+	raw := r.URL.Query().Get("_id")
+	v, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || v == 0 {
+		return 0, errors.New("invalid _id")
+	}
+	return uint(v), nil
+}
+
+func matchesBangumiName(torrentName string, b *model.Bangumi) bool {
+	for _, meta := range b.EpisodeMetadata {
+		if meta.Title != "" && strings.Contains(torrentName, meta.Title) {
+			return true
+		}
+	}
+	return b.OfficialTitle != "" && strings.Contains(torrentName, b.OfficialTitle)
+}
+
+// handleGetAllTorrents 返回指定番剧关联的所有种子（合并数据库记录与 RSS 中尚未入库的匹配种子）。
+func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
+		return
+	}
+	bangumiID, err := parseBangumiIDQuery(r)
+	if err != nil {
+		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
+		return
+	}
+	b, err := s.db.GetBangumiByIDUnscoped(r.Context(), bangumiID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeJSON(w, http.StatusOK, []rssTorrentDTO{})
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Failed to load bangumi", "查询番剧失败")
+		return
+	}
+
+	existing, err := s.db.ListTorrentsByBangumiIDs(r.Context(), []uint{bangumiID})
+	if err != nil {
+		slog.Error("[api] 查询番剧种子失败", "bangumi_id", bangumiID, "error", err)
+		writeError(w, http.StatusInternalServerError, "Failed to list torrents", "获取种子列表失败")
+		return
+	}
+
+	seen := make(map[string]struct{}, len(existing))
+	res := make([]rssTorrentDTO, 0, len(existing))
+	for _, t := range existing {
+		seen[t.Link] = struct{}{}
+		res = append(res, rssTorrentDTO{
+			Name:       t.Name,
+			URL:        t.Link,
+			Homepage:   t.Homepage,
+			Downloaded: t.Downloaded != model.DownloadNone,
+			Renamed:    t.Renamed,
+		})
+	}
+
+	// 若番剧配置了 RSS 链接，顺带拉取一次 RSS 补充尚未入库的同番剧种子
+	if b.RSSLink != "" {
+		if rssTorrents, err := rss.GetTorrents(r.Context(), s.getRSSGetter(), b.RSSLink); err == nil {
+			for _, t := range rssTorrents {
+				if _, ok := seen[t.Link]; ok {
+					continue
+				}
+				if !matchesBangumiName(t.Name, b) {
+					continue
+				}
+				seen[t.Link] = struct{}{}
+				dto := rssTorrentDTO{
+					Name:     t.Name,
+					URL:      t.Link,
+					Homepage: t.Homepage,
+				}
+				if dbTorrent, err := s.db.GetTorrentByURL(r.Context(), t.Link); err == nil && dbTorrent != nil {
+					dto.Downloaded = dbTorrent.Downloaded != model.DownloadNone
+					dto.Renamed = dbTorrent.Renamed
+				}
+				res = append(res, dto)
+			}
+		} else {
+			slog.Debug("[api] 拉取番剧 RSS 补充种子失败，仅返回数据库记录", "bangumi_id", bangumiID, "error", err)
+		}
+	}
+
+	sort.Slice(res, func(i, j int) bool {
+		return res[i].Name > res[j].Name
+	})
+	for i := range res {
+		res[i].ID = i + 1
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// handleDownloadTorrent 手动将指定种子提交给 TaskRunner 执行下载。
+func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil || s.program == nil {
+		writeError(w, http.StatusInternalServerError, "Service not available", "后台服务未初始化")
+		return
+	}
+	bangumiID, err := parseBangumiIDQuery(r)
+	if err != nil {
+		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
+		return
+	}
+	b, err := s.db.GetBangumiByIDUnscoped(r.Context(), bangumiID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotAcceptable, "Bangumi not found", "找不到对应的番剧")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Failed to load bangumi", "查询番剧失败")
+		return
+	}
+
+	var body rssTorrentDTO
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusNotAcceptable, "Invalid torrent payload", "种子参数格式错误")
+		return
+	}
+	link := strings.TrimSpace(body.URL)
+	if link == "" {
+		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
+		return
+	}
+
+	torrent := &model.Torrent{
+		Link:       link,
+		Name:       body.Name,
+		Homepage:   body.Homepage,
+		BangumiID:  b.ID,
+		Bangumi:    b,
+		Downloaded: model.DownloadNone,
+	}
+	if err := s.db.CreateTorrent(r.Context(), torrent); err != nil {
+		slog.Error("[api] 创建手动下载种子记录失败", "link", link, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to save torrent", "保存种子记录失败")
+		return
+	}
+	if err := s.program.SubmitDownload(r.Context(), torrent, b); err != nil {
+		slog.Error("[api] 提交手动下载任务失败", "link", link, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to submit download", "提交下载任务失败")
+		return
+	}
+	writeSuccess(w, "Download task submitted.", "已提交下载任务。")
+}
+
+// handleDeleteTorrent 删除种子记录（如已推送至下载器则一并从下载器删除）。
+func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
+		return
+	}
+	link := strings.TrimSpace(r.URL.Query().Get("url"))
+	if link == "" {
+		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
+		return
+	}
+
+	existing, err := s.db.GetTorrentByURL(r.Context(), link)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusNotAcceptable, "Torrent not found", "找不到该种子记录")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
+		return
+	}
+	if existing.DownloadUID != "" && s.program != nil {
+		if err := s.program.DeleteDownloads(r.Context(), []string{existing.DownloadUID}); err != nil {
+			slog.Warn("[api] 从下载器删除种子失败，仍继续删除数据库记录", "duid", existing.DownloadUID, "error", err)
+		}
+	}
+	if err := s.db.DeleteTorrentByURL(r.Context(), link); err != nil {
+		slog.Error("[api] 删除种子记录失败", "link", link, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to delete torrent", "删除种子失败")
+		return
+	}
+	writeSuccess(w, "Torrent deleted.", "种子已删除。")
+}
+
+// handleDisableTorrent 禁用指定种子（将其标记为已下载且已重命名，跳过后续自动下载）。
+func (s *Server) handleDisableTorrent(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
+		return
+	}
+	bangumiID, err := parseBangumiIDQuery(r)
+	if err != nil {
+		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
+		return
+	}
+	link := strings.TrimSpace(r.URL.Query().Get("url"))
+	name := r.URL.Query().Get("name")
+	if link == "" {
+		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
+		return
+	}
+
+	t, err := s.db.GetTorrentByURL(r.Context(), link)
+	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
+			return
+		}
+		t = &model.Torrent{
+			Link:      link,
+			Name:      name,
+			BangumiID: bangumiID,
+		}
+	}
+	if t.Name == "" {
+		t.Name = name
+	}
+	t.BangumiID = bangumiID
+	t.Downloaded = model.DownloadDone
+	t.Renamed = true
+
+	if err := s.db.UpdateTorrent(r.Context(), t); err != nil {
+		slog.Error("[api] 禁用种子失败", "link", link, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to disable torrent", "禁用种子失败")
+		return
+	}
+	writeSuccess(w, "Torrent disabled.", "已禁用该种子。")
+}

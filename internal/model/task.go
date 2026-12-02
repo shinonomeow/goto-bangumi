@@ -65,7 +65,6 @@ type Task struct {
 	CancelFunc func()          // 取消当前阶段的上下文（如果有）
 
 	// 业务数据
-	Guids     []string  // 可能的 hash 列表
 	StartTime time.Time // 开始下载时间（用于超时判断）
 	NextPoll  time.Time // Waiting 状态的预计唤醒时间
 	EndTime   time.Time // 结束时间（成功或失败）

@@ -286,7 +286,6 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 	dl.savePath = "/115open/Bangumi"
 	dl.cloudName = "115open"
 	dl.cloudAcctID = "uid-1"
-	dl.limiter = nil
 	dl.taskFolders["1111222233334444555566667777888899990000"] = "/115open/Bangumi/TestAnime/Season 1"
 
 	ctx := context.Background()

@@ -123,18 +123,16 @@ func (d *QBittorrentDownloader) Check(ctx context.Context) error {
 func (d *QBittorrentDownloader) GetTorrentFiles(ctx context.Context, hash string) ([]string, error) {
 	body, err := d.client.Get(ctx, d.endpoint(qbAPIGetFiles, url.Values{"hash": {hash}}))
 	if err != nil {
-		// 404 表示种子不存在
+		// 404 表示种子不存在，直接报错暴露问题而非静默返回空列表
 		if apperrors.GetStatusCode(err) == http.StatusNotFound {
-			slog.Warn("[qBittorrent] 找不到种子", "hash", hash)
-			return nil, nil
+			return nil, fmt.Errorf("[qBittorrent] 找不到种子: %s", hash)
 		}
 		return nil, classifyQBError("获取文件列表", err)
 	}
 
 	respText := string(body)
 	if strings.Contains(respText, "Not Found") {
-		slog.Warn("[qBittorrent] 找不到种子", "hash", hash)
-		return nil, nil
+		return nil, fmt.Errorf("[qBittorrent] 找不到种子: %s", hash)
 	}
 
 	slog.Debug("[qBittorrent] 获取种子文件列表响应", "hash", hash, "response", respText)
@@ -188,7 +186,7 @@ func (d *QBittorrentDownloader) ListTorrents(ctx context.Context) ([]*model.Torr
 }
 
 // Add 添加种子
-func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) ([]string, error) {
+func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) (string, error) {
 	// 准备基础表单数据
 	data := map[string]string{
 		"savepath": savePath,
@@ -212,16 +210,16 @@ func (d *QBittorrentDownloader) Add(ctx context.Context, torrentInfo *model.Torr
 		body, err = d.client.PostForm(ctx, d.endpoint(qbAPIAdd, nil), data)
 	}
 	if err != nil {
-		return nil, classifyQBError("添加种子", err)
+		return "", classifyQBError("添加种子", err)
 	}
 
 	respText := strings.ToLower(string(body))
 	if strings.Contains(respText, "fail") {
 		slog.Debug("[qBittorrent] 添加种子失败, 种子重复", "savepath", savePath, "response", respText)
-		return nil, fmt.Errorf("[qBittorrent] 添加种子失败: %s", respText)
+		return "", fmt.Errorf("[qBittorrent] 添加种子失败: %s", respText)
 	}
 
-	return extractHashes(torrentInfo), nil
+	return extractHash(torrentInfo), nil
 }
 
 // Delete 删除种子

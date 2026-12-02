@@ -57,10 +57,9 @@ func TestDownloadingHandler_RetriesNetworkErrorWithoutReturningErr(t *testing.T)
 	}
 	handler := NewDownloadingHandler(newTestDB(t), dl)
 	task := model.NewAddTask(
-		&model.Torrent{Link: "torrent-net", Name: "torrent"},
+		&model.Torrent{Link: "torrent-net", Name: "torrent", DownloadUID: "aabbcc"},
 		model.NewBangumi(),
 	)
-	task.Guids = []string{"aabbcc"}
 
 	results := handler(context.Background(), []*model.Task{task})
 
@@ -92,8 +91,18 @@ func TestDownloadingHandler_NonNetworkErrorTerminatesAllTasks(t *testing.T) {
 }
 
 func TestDownloadingHandler_MatchesByV1V2AndInstantComplete(t *testing.T) {
-	trHybrid := &model.Torrent{Link: "https://example.com/hybrid.torrent", Name: "Hybrid Anime - 01"}
-	trInstant := &model.Torrent{Link: "https://example.com/instant.torrent", Name: "115 Instant - 02"}
+	trHybrid := &model.Torrent{
+		Link:        "https://example.com/hybrid.torrent",
+		Name:        "Hybrid Anime - 01",
+		DownloadUID: "V1HASH0000111122223333444455556666777788", // Add 阶段先写入 V1 hash（验证大小写不敏感匹配 InfoHashV1 并修正主 DUID）
+		Downloaded:  model.DownloadSending,
+	}
+	trInstant := &model.Torrent{
+		Link:        "https://example.com/instant.torrent",
+		Name:        "115 Instant - 02",
+		DownloadUID: "115instant000011112222333344445555666677",
+		Downloaded:  model.DownloadSending,
+	}
 	db := newTestDB(t, trHybrid, trInstant)
 
 	stub := &stubListDownloader{
@@ -119,14 +128,11 @@ func TestDownloadingHandler_MatchesByV1V2AndInstantComplete(t *testing.T) {
 	handler := NewDownloadingHandler(db, dl)
 
 	taskHybrid := model.NewAddTask(trHybrid, model.NewBangumi())
-	taskHybrid.Guids = []string{"V1HASH0000111122223333444455556666777788"} // 大小写不敏感匹配 InfoHashV1
-
 	taskInstant := model.NewAddTask(trInstant, model.NewBangumi())
-	taskInstant.Guids = []string{"115instant000011112222333344445555666677"}
 
 	results := handler(context.Background(), []*model.Task{taskHybrid, taskInstant})
 
-	// 1. hybrid 任务确认拿到 qB 真实主 hash 并落库 DownloadSending，继续等待（ETA=120 -> 30s）
+	// 1. hybrid 任务命中 InfoHashV1 后自动修正为 qB 真实主 hash 并更新 DB，继续等待（ETA=120 -> 30s）
 	if taskHybrid.Torrent.DownloadUID != "v2canonical11112222333344445555666677778" {
 		t.Fatalf("hybrid DownloadUID = %q, want canonical hash", taskHybrid.Torrent.DownloadUID)
 	}
@@ -138,7 +144,7 @@ func TestDownloadingHandler_MatchesByV1V2AndInstantComplete(t *testing.T) {
 		t.Fatalf("db hybrid = %+v, want DUID + DownloadSending", dbHybrid)
 	}
 
-	// 2. 115 秒传任务单轮同时完成入列确认 + 下载完成，直接推进 PhaseRenaming
+	// 2. 115 秒传任务首轮直接结算完成并推进 PhaseRenaming
 	if taskInstant.Torrent.DownloadUID != "115instant000011112222333344445555666677" {
 		t.Fatalf("instant DownloadUID = %q", taskInstant.Torrent.DownloadUID)
 	}
@@ -151,8 +157,8 @@ func TestDownloadingHandler_MatchesByV1V2AndInstantComplete(t *testing.T) {
 	}
 }
 
-func TestDownloadingHandler_CheckMissThresholdAndPollIntervals(t *testing.T) {
-	trMissing := &model.Torrent{Link: "https://example.com/missing.torrent", Name: "Silent Fail"}
+func TestDownloadingHandler_MissingThresholdAndPollIntervals(t *testing.T) {
+	trMissing := &model.Torrent{Link: "https://example.com/missing.torrent", Name: "Silent Fail", DownloadUID: "ghosthash"}
 	trSlow := &model.Torrent{Link: "https://example.com/slow.torrent", Name: "Slow Anime", DownloadUID: "slowhash"}
 	db := newTestDB(t, trMissing, trSlow)
 
@@ -170,24 +176,23 @@ func TestDownloadingHandler_CheckMissThresholdAndPollIntervals(t *testing.T) {
 	handler := NewDownloadingHandler(db, dl)
 
 	taskMissing := model.NewAddTask(trMissing, model.NewBangumi())
-	taskMissing.Guids = []string{"ghosthash"}
 	taskSlow := model.NewAddTask(trSlow, model.NewBangumi())
 
-	// 前 maxCheckMisses-1 次允许重试（5s），slow 任务返回 300s（由 runner 取较小值 5s）
-	for i := 1; i < maxCheckMisses; i++ {
+	// 前 maxMissingMisses-1 次允许重试（5s），slow 任务返回 300s（由 runner 取较小值 5s）
+	for i := 1; i < maxMissingMisses; i++ {
 		results := handler(context.Background(), []*model.Task{taskMissing, taskSlow})
-		if r := results[taskMissing]; r.Err != nil || r.PollAfter != checkMissInterval {
-			t.Fatalf("attempt %d missing = %+v, want PollAfter=%v", i, r, checkMissInterval)
+		if r := results[taskMissing]; r.Err != nil || r.PollAfter != missingRetryInterval {
+			t.Fatalf("attempt %d missing = %+v, want PollAfter=%v", i, r, missingRetryInterval)
 		}
 		if r := results[taskSlow]; r.Err != nil || r.PollAfter != 300*time.Second {
 			t.Fatalf("attempt %d slow = %+v, want PollAfter=300s", i, r)
 		}
 	}
 
-	// 第 maxCheckMisses 次仍未命中 -> 确认静默添加失败，终止任务并标 DB 错误
+	// 第 maxMissingMisses 次仍未命中 -> 终止任务并标 DB 错误
 	results := handler(context.Background(), []*model.Task{taskMissing, taskSlow})
 	if results[taskMissing].Err == nil {
-		t.Fatal("expected error after maxCheckMisses")
+		t.Fatal("expected error after maxMissingMisses")
 	}
 	if got := loadTorrent(t, db, trMissing.Link); got.Downloaded != model.DownloadError {
 		t.Errorf("db Downloaded = %d, want DownloadError", got.Downloaded)
@@ -239,14 +244,16 @@ func TestDownloadingHandler_ErrorTimeoutAndDisappeared(t *testing.T) {
 		t.Error("timeout torrent should be marked DownloadError in DB")
 	}
 
-	// gone 第 2 次缺失仍重试，第 3 次缺失标记失败
-	results = handler(context.Background(), []*model.Task{taskGone})
-	if results[taskGone].Err != nil {
-		t.Fatalf("gone attempt 2 should retry, got %v", results[taskGone].Err)
+	// gone 连续缺失到 maxMissingMisses 次时标记失败
+	for i := 2; i < maxMissingMisses; i++ {
+		results = handler(context.Background(), []*model.Task{taskGone})
+		if results[taskGone].Err != nil {
+			t.Fatalf("gone attempt %d should retry, got %v", i, results[taskGone].Err)
+		}
 	}
 	results = handler(context.Background(), []*model.Task{taskGone})
 	if results[taskGone].Err == nil {
-		t.Fatal("gone attempt 3 should fail")
+		t.Fatalf("gone attempt %d should fail", maxMissingMisses)
 	}
 	if loadTorrent(t, db, trGone.Link).Downloaded != model.DownloadError {
 		t.Error("gone torrent should be marked DownloadError in DB")

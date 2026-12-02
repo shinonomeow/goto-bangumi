@@ -69,7 +69,7 @@
 
 | 项目 | 实测结果 | 结论 |
 |---|---|---|
-| 任务出现延迟与 Hash | 提交后 1s 内即可查到；`OfflineFile.InfoHash` 为小写 40 位 hex（与 `extractHashes` 一致） | 匹配方式稳定 |
+| 任务出现延迟与 Hash | 提交后 1s 内即可查到；`OfflineFile.InfoHash` 为小写 40 位 hex（与 `extractHash` 一致） | 匹配方式稳定 |
 | 状态与进度细节 | 1.0s 时出现 **`status=OFFLINE_DOWNLOADING` 且 `done=100.0%`**，到 6.5s 才变为 **`status=OFFLINE_FINISHED`** | **必须以 `status == OFFLINE_FINISHED` 判断完成，不可看 `percendDone == 100`** |
 | 115open 落盘结构 | 单文件 `.mkv` 种子被 115open 强包了一层**同名目录**（`dl/<文件名.mkv>/<文件名.mkv>`，`isDir=true`） | 与预期一致，定位的是目录再列内部文件 |
 | 目录定位与 `FileId` | `OfflineFile.FileId == CloudDriveFile.Id` 成立（`matchFileId=true`），`OfflineFile.Name == CloudDriveFile.Name` 成立（`matchName=true`）；`FindFileByPath(dl + "/" + Name)` 也直接命中 `isDir=true` | 优先按 `FileId`（列 `toFolder`）或 `FindFileByPath` 精准定位；若目录已缓存过旧列表，`GetSubFiles(ForceRefresh: true)` 兜底 |
@@ -103,11 +103,11 @@
 
 | 功能 | 选定 API | 关键用法要点 |
 |---|---|---|
-| 启动自检 & 账号解析 | `FindFileByPath` | 校验 `SavePath` 存在、`isDir=true`、`readOnly=false`、`canOfflineDownload=true`；直接从 `CloudDriveFile.CloudAPI` 取 `cloudName` 与 `userName`（`cloudAccountId`），**不再强依赖 `GetAllCloudApis`**（仅可选尝试 `GetCloudAPIConfig` 读 QPS） |
+| 启动自检 & 账号解析 | `FindFileByPath` | 校验 `SavePath` 已存在（不自动创建，需用户预先手动建好目录）、`isDir=true`、`readOnly=false`、`canOfflineDownload=true`；直接从 `CloudDriveFile.CloudAPI` 取 `cloudName` 与 `userName`（`cloudAccountId`），**不再强依赖 `GetAllCloudApis`**（仅可选尝试 `GetCloudAPIConfig` 读 QPS） |
 | 确保目录存在 | `CreateFolder` | 服务端原生 `mkdir -p` 且幂等；`Add` 采用乐观模式（遇 `NotFound` 再补调重试），`Move` 低频调用直接先建目录 |
 | 发送种子下载 | `AddOfflineFiles` | 逐条提交（不要换行批量拼接），Hybrid/V1 磁力均可直接传，附带 `CheckFolderAfterSecs`；遇 `codes.NotFound` 自动 `CreateFolder` 后重试一次，其余如 `10008`（重复任务）/ `10004`（无效链接）直接返回 |
 | 查询下载进度 | `ListAllOfflineFiles` | `page` 从 `1` 开始按 `pageCount` 翻页遍历，跨目录无遗漏、无截断；**必须以 `status == OFFLINE_FINISHED` 判完成**（不可看 `percendDone == 100`） |
-| 获取落盘文件 | `GetSubFiles(ForceRefresh: true)` + `FindFileByPath` | 115open 会为单文件强包同名目录，且 `OfflineFile.FileId == CloudDriveFile.Id`；目录缓存默认不过期（`dirCacheTTL=0`），查新落盘内容用 `ForceRefresh: true` |
+| 获取落盘文件 | `GetSubFiles(ForceRefresh: true)` + `FindFileByPath` | 115open 会为单文件强包同名目录，且 `OfflineFile.FileId == CloudDriveFile.Id`；目录缓存默认不过期（`dirCacheTTL=0`），查新落盘内容用 `ForceRefresh: true`；目标条目未找到时直接返回错误暴露问题，不做未实测确认的延迟兜底 |
 | 重命名 | `RenameFile` | 传完整虚拟路径 + 新文件名，返回新完整路径；同名冲突通过 `codes.AlreadyExists` 识别 |
 | 移动与覆盖 | `MoveFile` | 先 `CreateFolder` 保证目标目录存在，再 `MoveFile` 并利用原生 `ConflictPolicy`（`Overwrite` / `Rename` / `Skip`）处理同名冲突 |
 | 清理空目录 / 离线记录 | `GetFileDetailProperties` + `DeleteFile` + `RemoveOfflineFiles` | `GetFileDetailProperties` O(1) 判空目录（`files==0 && folders==0`），`DeleteFile` 删空目录，`RemoveOfflineFiles(DeleteFiles: false)` 按需清理离线任务记录 |

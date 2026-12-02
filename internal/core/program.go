@@ -469,7 +469,7 @@ func (p *Program) buildRuntime(cfg *model.Config) (*runtime, error) {
 	renamer := rename.New(p.db, downloader)
 	refresher := refresh.New(p.db)
 	runner := taskrunner.New(8, 4)
-	runner.Register(model.PhaseAdding, handlers.NewAddHandler(downloader))                         // 添加到下载器（持有下载槽位）
+	runner.Register(model.PhaseAdding, handlers.NewAddHandler(p.db, downloader))                   // 添加到下载器（持有下载槽位）
 	runner.RegisterBatch(model.PhaseDownloading, handlers.NewDownloadingHandler(p.db, downloader)) // 批量检查入列与下载进度
 	runner.Register(model.PhaseRenaming, handlers.NewRenameHandler(p.db, renamer))                   // 重命名文件
 

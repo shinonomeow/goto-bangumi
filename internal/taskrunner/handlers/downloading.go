@@ -17,18 +17,16 @@ import (
 const (
 	downloadTimeout      = 4 * time.Hour
 	networkRetryInterval = 30 * time.Second
-	checkMissInterval    = 5 * time.Second
-	missingRetryInterval = 10 * time.Second
+	missingRetryInterval = 5 * time.Second
 	defaultPollInterval  = 15 * time.Second
 	qbInfiniteETA        = 8640000
-	maxCheckMisses       = 6
-	maxMissingMisses     = 3
+	maxMissingMisses     = 6
 )
 
-// NewDownloadingHandler 创建批量检查与下载监控处理器。
-// 每轮只调用一次 dl.ListTorrents 获取全量状态列表，统一完成：
-//   - 未确认 DUID 的任务：用候选 Guids 匹配真实 DownloadUID 并落库（秒传完成可当轮直接推进）
-//   - 已确认 DUID 的任务：跟踪完成 / 失败 / 超时 / 列表缺失状态，各任务返回建议 PollAfter 由 Runner 取最小值调度下轮
+// NewDownloadingHandler 创建批量下载监控处理器。
+// 每轮只调用一次 dl.ListTorrents 获取全量状态列表，按 DownloadUID 统一匹配：
+//   - 若下载器返回的主 Hash 与本地记录不同（例如 qBittorrent 对 Hybrid 种子取截断 v2），顺手同步更新 DownloadUID
+//   - 跟踪完成（含秒传单轮直推）/ 失败 / 超时 / 列表缺失状态，各任务返回建议 PollAfter 由 Runner 取最小值调度下轮
 func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrunner.BatchPhaseFunc {
 	return func(ctx context.Context, tasks []*model.Task) map[*model.Task]taskrunner.PhaseResult {
 		results := make(map[*model.Task]taskrunner.PhaseResult, len(tasks))
@@ -60,45 +58,6 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 				continue
 			}
 
-			var info *model.TorrentDownloadInfo
-
-			// 1. 尚未确认真实 DownloadUID：用候选 Guids 从列表中匹配
-			if task.Torrent.DownloadUID == "" {
-				for _, guid := range task.Guids {
-					if matched, ok := byHash[strings.ToLower(guid)]; ok {
-						info = matched
-						break
-					}
-				}
-				if info == nil {
-					task.RetryCount++
-					if task.RetryCount >= maxCheckMisses {
-						_ = db.AddTorrentError(ctx, task.Torrent.Link)
-						results[task] = taskrunner.PhaseResult{
-							Err: fmt.Errorf("torrent not found in downloader after %d attempts (guids=%v)", task.RetryCount, task.Guids),
-						}
-						continue
-					}
-					slog.Debug("[downloading handler] 尚未在下载器列表中找到种子，稍后重试",
-						"torrent", task.Torrent.Name,
-						"attempt", task.RetryCount)
-					results[task] = taskrunner.PhaseResult{PollAfter: checkMissInterval}
-					continue
-				}
-
-				trueID := info.Hash
-				task.Torrent.DownloadUID = trueID
-				task.RetryCount = 0
-				if err := db.AddTorrentDUID(ctx, task.Torrent.Link, trueID); err != nil {
-					results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("update torrent duid: %w", err)}
-					continue
-				}
-				slog.Debug("[downloading handler] 确认入列并获取到真实 DUID",
-					"torrent", task.Torrent.Name,
-					"duid", trueID)
-			}
-
-			// 2. 已确认 DownloadUID：检查超时与下载状态（刚确认的秒传任务也会在此直接结算）
 			if !task.StartTime.IsZero() && time.Since(task.StartTime) > downloadTimeout {
 				_ = db.AddTorrentError(ctx, task.Torrent.Link)
 				results[task] = taskrunner.PhaseResult{
@@ -107,9 +66,7 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 				continue
 			}
 
-			if info == nil {
-				info = byHash[strings.ToLower(task.Torrent.DownloadUID)]
-			}
+			info := byHash[strings.ToLower(task.Torrent.DownloadUID)]
 			if info == nil {
 				task.RetryCount++
 				if task.RetryCount >= maxMissingMisses {
@@ -128,6 +85,18 @@ func NewDownloadingHandler(db *database.DB, dl *download.DownloadClient) taskrun
 			}
 
 			task.RetryCount = 0
+
+			// 若下载器认定的主 Hash 与 Add 时记录的不同（如 qBittorrent Hybrid 种子取截断 v2），同步修正
+			if !strings.EqualFold(info.Hash, task.Torrent.DownloadUID) {
+				task.Torrent.DownloadUID = info.Hash
+				if err := db.AddTorrentDUID(ctx, task.Torrent.Link, info.Hash); err != nil {
+					results[task] = taskrunner.PhaseResult{Err: fmt.Errorf("update torrent duid: %w", err)}
+					continue
+				}
+				slog.Debug("[downloading handler] 修正下载器主 DUID",
+					"torrent", task.Torrent.Name,
+					"duid", info.Hash)
+			}
 
 			switch info.Status {
 			case model.DownloadStatusCompleted:

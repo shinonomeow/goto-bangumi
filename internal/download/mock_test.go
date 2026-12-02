@@ -89,15 +89,15 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 		InfoHashV1: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
 		InfoHashV2: "ffff6666777788889999000011112222333344445555666677778888",
 	}
-	hashes, err := d.Add(ctx, torrentInfo, "/downloads/test")
+	hash, err := d.Add(ctx, torrentInfo, "/downloads/test")
 	if err != nil {
 		t.Fatalf("Add error: %v", err)
 	}
-	if len(hashes) != 2 {
-		t.Fatalf("hashes count = %d, want 2", len(hashes))
+	if hash != torrentInfo.InfoHashV1 {
+		t.Fatalf("hash = %q, want %q", hash, torrentInfo.InfoHashV1)
 	}
 
-	// 第 1 次批量拉取：去重后仅返回 1 条（使用主 hash），未完成，ETA=200
+	// 第 1 次批量拉取：返回 1 条（使用主 hash），未完成，ETA=200
 	items, err := d.ListTorrents(ctx)
 	if err != nil {
 		t.Fatalf("ListTorrents error: %v", err)
@@ -105,9 +105,9 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 	if len(items) != len(MockTorrentInfos)+1 {
 		t.Fatalf("ListTorrents count = %d, want %d", len(items), len(MockTorrentInfos)+1)
 	}
-	info := findInList(items, hashes[0])
+	info := findInList(items, hash)
 	if info == nil {
-		t.Fatalf("added torrent %s missing from ListTorrents", hashes[0])
+		t.Fatalf("added torrent %s missing from ListTorrents", hash)
 	}
 	if info.Status != model.DownloadStatusDownloading {
 		t.Errorf("query 1: Status=%d, want downloading", info.Status)
@@ -118,7 +118,7 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 
 	// 第 2 次批量拉取：未完成，ETA=100
 	items, _ = d.ListTorrents(ctx)
-	info = findInList(items, hashes[0])
+	info = findInList(items, hash)
 	if info.Status != model.DownloadStatusDownloading {
 		t.Errorf("query 2: Status=%d, want downloading", info.Status)
 	}
@@ -128,7 +128,7 @@ func TestMockDownloader_AddAndProgress(t *testing.T) {
 
 	// 第 3 次批量拉取：已完成，ETA=0
 	items, _ = d.ListTorrents(ctx)
-	info = findInList(items, hashes[0])
+	info = findInList(items, hash)
 	if info.Status != model.DownloadStatusCompleted {
 		t.Errorf("query 3: Status=%d, want completed", info.Status)
 	}
@@ -172,8 +172,7 @@ func TestMockDownloader_RenameAndMove(t *testing.T) {
 		Name:       "Rename Test",
 		InfoHashV1: "rename111122223333444455556666777788889999",
 	}
-	hashes, _ := d.Add(ctx, torrentInfo, "/downloads/original")
-	hash := hashes[0]
+	hash, _ := d.Add(ctx, torrentInfo, "/downloads/original")
 
 	files, _ := d.GetTorrentFiles(ctx, hash)
 	if len(files) != 1 || files[0] != "[Mock] Rename Test.mp4" {
@@ -200,31 +199,28 @@ func TestMockDownloader_RenameAndMove(t *testing.T) {
 	}
 }
 
-func TestMockDownloader_DeleteAliased(t *testing.T) {
+func TestMockDownloader_V2OnlyHashTruncated(t *testing.T) {
 	d := newTestMock(t)
 	ctx := context.Background()
 
+	v2Full := "V2HASH99998888777766665555444433332222111100001111"
 	torrentInfo := &model.TorrentInfo{
-		Name:       "Aliased Delete Test",
-		InfoHashV1: "v1hash11112222333344445555666677778888aaaa",
-		InfoHashV2: "v2hash99998888777766665555444433332222111100001111",
+		Name:       "V2 Only Test",
+		InfoHashV2: v2Full,
 	}
-	hashes, _ := d.Add(ctx, torrentInfo, "/downloads/test")
-	if len(hashes) != 2 {
-		t.Fatalf("expected 2 hashes, got %d", len(hashes))
+	hash, err := d.Add(ctx, torrentInfo, "/downloads/test")
+	if err != nil {
+		t.Fatalf("Add error: %v", err)
+	}
+	want := strings.ToLower(v2Full[:40])
+	if hash != want {
+		t.Fatalf("hash = %q, want %q", hash, want)
 	}
 
-	// Delete by v1 hash only
-	d.Delete(ctx, []string{hashes[0]})
-
-	// v2 hash 对应的对象也已清理
-	files, _ := d.GetTorrentFiles(ctx, hashes[1])
-	if len(files) != 0 {
-		t.Fatalf("v2 hash should be deleted when v1 is deleted, got files=%v", files)
-	}
+	d.Delete(ctx, []string{hash})
 	items, _ := d.ListTorrents(ctx)
-	if findInList(items, hashes[0]) != nil || findInList(items, hashes[1]) != nil {
-		t.Fatal("deleted aliased torrent still present in ListTorrents")
+	if findInList(items, hash) != nil {
+		t.Fatal("deleted torrent still present in ListTorrents")
 	}
 }
 
@@ -251,14 +247,13 @@ func TestMockDownloader_InterfaceLifecycle(t *testing.T) {
 		Name:       "Lifecycle Test Anime - 01",
 		InfoHashV1: "lifecycle1111222233334444555566667777aaaa",
 	}
-	hashes, err := d.Add(ctx, torrentInfo, "/downloads/lifecycle")
+	hash, err := d.Add(ctx, torrentInfo, "/downloads/lifecycle")
 	if err != nil {
 		t.Fatalf("Add error: %v", err)
 	}
-	if len(hashes) == 0 {
-		t.Fatal("Add should return at least one hash")
+	if hash == "" {
+		t.Fatal("Add should return non-empty hash")
 	}
-	hash := hashes[0]
 
 	// 3. 批量轮询 ListTorrents 直到完成
 	var info *model.TorrentDownloadInfo

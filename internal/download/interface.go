@@ -34,8 +34,8 @@ type BaseDownloader interface {
 	// Move 移动种子到新位置
 	Move(ctx context.Context, hashes []string, newLocation string) error
 
-	// Add 添加种子
-	Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) ([]string, error)
+	// Add 添加种子，返回主 info hash（统一小写）
+	Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) (string, error)
 
 	// Delete 删除种子
 	Delete(ctx context.Context, hashes []string) error
@@ -58,18 +58,19 @@ func NewDownloader(downloaderType string) BaseDownloader {
 	}
 }
 
-// extractHashes 从 TorrentInfo 提取 v1 和 v2（截取前 40 位）info hash 列表。
-func extractHashes(info *model.TorrentInfo) []string {
-	hashes := make([]string, 0, 2)
+// extractHash 从 TorrentInfo 提取主 info hash（统一小写）：
+// 优先使用 40 位 v1 hash（qBittorrent 与 CloudDrive2/115open 均默认以 v1 为主），
+// 仅当为纯 v2 种子时截取 v2 hash 前 40 位。
+func extractHash(info *model.TorrentInfo) string {
 	if info.InfoHashV1 != "" {
-		hashes = append(hashes, info.InfoHashV1)
+		return strings.ToLower(info.InfoHashV1)
 	}
 	if info.InfoHashV2 != "" {
-		v2 := info.InfoHashV2
+		v2 := strings.ToLower(info.InfoHashV2)
 		if len(v2) > 40 {
-			v2 = v2[:40]
+			return v2[:40]
 		}
-		hashes = append(hashes, v2)
+		return v2
 	}
-	return hashes
+	return ""
 }

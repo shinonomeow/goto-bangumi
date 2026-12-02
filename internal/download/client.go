@@ -53,8 +53,8 @@ func (c *DownloadClient) CheckConnection(ctx context.Context) error {
 	return c.Downloader.Check(ctx)
 }
 
-// Add 添加种子
-func (c *DownloadClient) Add(ctx context.Context, url, savePath string) ([]string, error) {
+// Add 添加种子，返回主 info hash（统一小写）
+func (c *DownloadClient) Add(ctx context.Context, url, savePath string) (string, error) {
 	// 解析种子或磁力链接
 	var torrentInfo *model.TorrentInfo
 	var err error
@@ -64,29 +64,29 @@ func (c *DownloadClient) Add(ctx context.Context, url, savePath string) ([]strin
 		networkClient := network.Default()
 		respBody, err := networkClient.Get(ctx, url)
 		if err != nil {
-			return nil, fmt.Errorf("[download client] 下载种子文件失败: %w", err)
+			return "", fmt.Errorf("[download client] 下载种子文件失败: %w", err)
 		}
 
 		// 解析种子文件
 		torrentInfo, err = ParseTorrent(respBody)
 		if err != nil {
-			return nil, fmt.Errorf("[download client] 解析种子文件失败: %w", err)
+			return "", fmt.Errorf("[download client] 解析种子文件失败: %w", err)
 		}
 	} else {
 		// 解析磁力链接
 		torrentInfo, err = ParseTorrentURL(url)
 		if err != nil {
-			return nil, fmt.Errorf("[download client] 解析磁力链接失败: %w", err)
+			return "", fmt.Errorf("[download client] 解析磁力链接失败: %w", err)
 		}
 	}
 
 	// 3. 调用实际方法
-	hashs, err := c.Downloader.Add(ctx, torrentInfo, savePath)
+	hash, err := c.Downloader.Add(ctx, torrentInfo, savePath)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	// Add 返回候选 hash 列表（可能含 v1 和 v2），后续由上层批量阶段通过 ListTorrents 统一确认真实 hash 与下载状态
-	return hashs, err
+	// 返回主 info hash，后续由上层批量阶段通过 ListTorrents 跟踪下载状态（并在下载器主键不同时自动修正）
+	return hash, nil
 }
 
 // Delete 删除种子

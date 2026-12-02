@@ -30,8 +30,8 @@ import (
 
 // cloudPathFromPath 提取云盘根路径段，如 "/115open/dir" -> "/115open"。
 func cloudPathFromPath(p string) string {
-	p = cleanCloudPath(p)
-	if p == "" || p == "/" {
+	p = path.Clean("/" + strings.TrimSpace(p))
+	if p == "/" {
 		return ""
 	}
 	if idx := strings.IndexByte(p[1:], '/'); idx >= 0 {
@@ -1191,25 +1191,25 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 	if err := dl.Check(ctx); err != nil {
 		t.Fatalf("Check 失败: %v", err)
 	}
-	t.Logf("[1. Check] 通过: savePath=%s cloudName=%s cloudAcctID=%s", dl.getSavePath(), dl.cloudName, dl.cloudAcctID)
+	t.Logf("[1. Check] 通过: savePath=%s cloudName=%s cloudAcctID=%s", dl.savePath, dl.cloudName, dl.cloudAcctID)
 
 	// 2. Add 发送种子到不存在的多级相对子目录（验证自动 CreateFolder + AddOfflineFiles）
 	ti := loadTestTorrent(t, "./test_data/test2.torrent")
-	hashes, err := dl.Add(ctx, ti, "SPY x FAMILY/Season 3")
+	hash, err := dl.Add(ctx, ti, "SPY x FAMILY/Season 3")
 	if err != nil {
 		t.Fatalf("Add 失败: %v", err)
 	}
-	if len(hashes) == 0 {
-		t.Fatalf("Add 返回空 hashes")
+	if hash == "" {
+		t.Fatalf("Add 返回空 hash")
 	}
-	t.Logf("[2. Add] 成功: hashes=%v", hashes)
+	t.Logf("[2. Add] 成功: hash=%s", hash)
 
 	// 兜底确保离线任务记录在测试结束后清理
 	t.Cleanup(func() {
 		if env.keepData {
 			return
 		}
-		_ = dl.Delete(context.Background(), hashes)
+		_ = dl.Delete(context.Background(), []string{hash})
 	})
 
 	// 3. 轮询 ListTorrents 确认任务入列并等待下载完成
@@ -1225,14 +1225,14 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 		}
 		info = nil
 		for _, item := range torrents {
-			if strings.EqualFold(item.Hash, hashes[0]) {
+			if strings.EqualFold(item.Hash, hash) {
 				info = item
 				trueHash = item.Hash
 				break
 			}
 		}
 		if info == nil {
-			t.Logf("[3. ListTorrents #%d] 尚未查到 hash=%s（列表共 %d 项）", attempt, hashes[0], len(torrents))
+			t.Logf("[3. ListTorrents #%d] 尚未查到 hash=%s（列表共 %d 项）", attempt, hash, len(torrents))
 			time.Sleep(2 * time.Second)
 			continue
 		}
@@ -1250,18 +1250,10 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 		t.Fatalf("轮询超时，任务未完成")
 	}
 
-	// 5. GetTorrentFiles 获取落盘文件列表
-	var files []string
-	deadline = time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		files, err = dl.GetTorrentFiles(ctx, trueHash)
-		if err != nil {
-			t.Fatalf("GetTorrentFiles 失败: %v", err)
-		}
-		if len(files) > 0 {
-			break
-		}
-		time.Sleep(2 * time.Second)
+	// 5. GetTorrentFiles 获取落盘文件列表（不做未确认的延迟轮询，有问题直接暴露）
+	files, err := dl.GetTorrentFiles(ctx, trueHash)
+	if err != nil {
+		t.Fatalf("GetTorrentFiles 失败: %v", err)
 	}
 	if len(files) == 0 {
 		t.Fatalf("GetTorrentFiles 未找到落盘文件")
@@ -1271,7 +1263,7 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 	// 6. Rename 重命名视频文件（115open 单文件外壳目录应自动拍平到季目录并清理空外壳）
 	oldPath := files[0]
 	oldDir := path.Dir(oldPath)
-	targetDir := dl.taskFolderFor(trueHash)
+	targetDir := path.Join(dl.savePath, "SPY x FAMILY/Season 3")
 	newFileName := "SPY x FAMILY S03E41.mkv"
 	if err := dl.Rename(ctx, trueHash, oldPath, newFileName); err != nil {
 		t.Fatalf("Rename(%s -> %s) 失败: %v", oldPath, newFileName, err)
@@ -1279,8 +1271,15 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 	renamedPath := path.Join(targetDir, newFileName)
 	t.Logf("[6. Rename] 成功: %s -> %s", oldPath, renamedPath)
 
+	findByPath := func(p string) (*clouddrive.CloudDriveFile, error) {
+		env.wait()
+		fCtx, fCancel := env.ctx(10 * time.Second)
+		defer fCancel()
+		return env.rpc.FindFileByPath(fCtx, &clouddrive.FindFileByPathRequest{Path: p})
+	}
+
 	// 验证改名并拍平后的文件确实存在
-	f, err := dl.findFileByPath(ctx, renamedPath)
+	f, err := findByPath(renamedPath)
 	if err != nil {
 		t.Fatalf("改名后 FindFileByPath(%s) 失败: %v", renamedPath, err)
 	}
@@ -1288,7 +1287,7 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 
 	// 若原本在 115 外壳目录下，验证空外壳目录已清理
 	if oldDir != targetDir {
-		if _, err := dl.findFileByPath(ctx, oldDir); status.Code(err) != codes.NotFound {
+		if _, err := findByPath(oldDir); status.Code(err) != codes.NotFound {
 			t.Errorf("预期空外壳目录 %s 已被清理（NotFound），实际 err=%v", oldDir, err)
 		}
 	}
@@ -1299,7 +1298,7 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 		t.Fatalf("Move(%s -> %s) 失败: %v", renamedPath, mediaDest, err)
 	}
 	movedPath := path.Join(mediaDest, newFileName)
-	mf, err := dl.findFileByPath(ctx, movedPath)
+	mf, err := findByPath(movedPath)
 	if err != nil {
 		t.Fatalf("移动后 FindFileByPath(%s) 失败: %v", movedPath, err)
 	}

@@ -67,12 +67,14 @@ func (d *MockDownloader) Check(ctx context.Context) error {
 }
 
 // Add 添加种子
-func (d *MockDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) ([]string, error) {
+func (d *MockDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo, savePath string) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	mt := &mockTorrent{
+	hash := extractHash(torrentInfo)
+	d.torrents[hash] = &mockTorrent{
 		info: &model.TorrentDownloadInfo{
+			Hash:     hash,
 			Name:     torrentInfo.Name,
 			Status:   model.DownloadStatusDownloading,
 			ETA:      300,
@@ -81,15 +83,7 @@ func (d *MockDownloader) Add(ctx context.Context, torrentInfo *model.TorrentInfo
 		files:      []string{fmt.Sprintf("[Mock] %s.mp4", torrentInfo.Name)},
 		queryCount: 0,
 	}
-
-	hashes := extractHashes(torrentInfo)
-	for _, h := range hashes {
-		if mt.info.Hash == "" {
-			mt.info.Hash = h
-		}
-		d.torrents[h] = mt // v1 和 v2 指向同一个对象
-	}
-	return hashes, nil
+	return hash, nil
 }
 
 // Delete 删除种子
@@ -97,14 +91,7 @@ func (d *MockDownloader) Delete(ctx context.Context, hashes []string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, h := range hashes {
-		// 找到要删除的 torrent，同时清理所有指向同一对象的 key
-		if mt, ok := d.torrents[h]; ok {
-			for k, v := range d.torrents {
-				if v == mt {
-					delete(d.torrents, k)
-				}
-			}
-		}
+		delete(d.torrents, h)
 	}
 	return nil
 }
@@ -114,14 +101,8 @@ func (d *MockDownloader) ListTorrents(ctx context.Context) ([]*model.TorrentDown
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	seen := make(map[*mockTorrent]struct{}, len(d.torrents))
 	result := make([]*model.TorrentDownloadInfo, 0, len(d.torrents))
 	for _, mt := range d.torrents {
-		if _, ok := seen[mt]; ok {
-			continue
-		}
-		seen[mt] = struct{}{}
-
 		if mt.info.Status != model.DownloadStatusError {
 			mt.queryCount++
 			if mt.queryCount >= d.completionThreshold {

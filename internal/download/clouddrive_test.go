@@ -2,13 +2,19 @@ package download
 
 import (
 	"context"
+	"net"
 	"path"
+	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 
 	clouddrive "goto-bangumi/gen"
 	"goto-bangumi/internal/apperrors"
@@ -33,8 +39,6 @@ type stubCloudDriveRenameRPC struct {
 	propCounts map[string][2]int64 // path -> [files, folders]
 	propErr    error
 	deleteErr  error
-
-	listBlock bool
 }
 
 func (s *stubCloudDriveRenameRPC) RenameFile(ctx context.Context, in *clouddrive.RenameFileRequest, _ ...grpc.CallOption) (*clouddrive.FileOperationResult, error) {
@@ -88,39 +92,128 @@ func (s *stubCloudDriveRenameRPC) DeleteFile(ctx context.Context, in *clouddrive
 	return &clouddrive.FileOperationResult{Success: true}, nil
 }
 
-func (s *stubCloudDriveRenameRPC) ListAllOfflineFiles(ctx context.Context, _ *clouddrive.OfflineFileListAllRequest, _ ...grpc.CallOption) (*clouddrive.OfflineFileListAllResult, error) {
-	if s.listBlock {
-		<-ctx.Done()
-		return nil, status.FromContextError(ctx.Err()).Err()
-	}
-	return &clouddrive.OfflineFileListAllResult{PageNo: 1, PageCount: 1}, nil
-}
-
 func newStubCloudDrive(rpc *stubCloudDriveRenameRPC) *CloudDriveDownloader {
 	dl := NewCloudDriveDownloader()
 	dl.rpc = rpc
 	dl.savePath = "/115open/Bangumi"
 	dl.cloudName = "115open"
 	dl.cloudAcctID = "uid-1"
-	dl.limiter = nil
 	return dl
 }
 
-func TestCloudDriveDownloader_RPCTimeoutBecomesNetworkError(t *testing.T) {
-	rpc := &stubCloudDriveRenameRPC{listBlock: true}
-	dl := newStubCloudDrive(rpc)
-	dl.rpcTimeout = 30 * time.Millisecond
+// testGRPCCloudDriveServer 通过内存 bufconn 提供真实 gRPC 服务端，用于验证
+// WithDefaultServiceConfig 超时与 Unary/Stream Interceptor（鉴权、限速）的端到端行为。
+type testGRPCCloudDriveServer struct {
+	clouddrive.UnimplementedCloudDriveFileSrvServer
 
-	// 调用方 ctx 未取消，单次 RPC 超时应返回 NetworkError 以便上层重试
-	_, err := dl.ListTorrents(context.Background())
+	mu         sync.Mutex
+	unaryAuth  string
+	streamAuth string
+}
+
+func (s *testGRPCCloudDriveServer) FindFileByPath(ctx context.Context, in *clouddrive.FindFileByPathRequest) (*clouddrive.CloudDriveFile, error) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		if vals := md.Get("authorization"); len(vals) > 0 {
+			s.mu.Lock()
+			s.unaryAuth = vals[0]
+			s.mu.Unlock()
+		}
+	}
+	return &clouddrive.CloudDriveFile{
+		FullPathName:       in.GetPath(),
+		IsDirectory:        true,
+		CanOfflineDownload: true,
+		CloudAPI: &clouddrive.CloudAPI{
+			Name:     "115open",
+			UserName: "uid-1",
+		},
+	}, nil
+}
+
+func (s *testGRPCCloudDriveServer) ListAllOfflineFiles(ctx context.Context, _ *clouddrive.OfflineFileListAllRequest) (*clouddrive.OfflineFileListAllResult, error) {
+	<-ctx.Done()
+	return nil, status.FromContextError(ctx.Err()).Err()
+}
+
+func (s *testGRPCCloudDriveServer) GetSubFiles(_ *clouddrive.ListSubFileRequest, stream clouddrive.CloudDriveFileSrv_GetSubFilesServer) error {
+	if md, ok := metadata.FromIncomingContext(stream.Context()); ok {
+		if vals := md.Get("authorization"); len(vals) > 0 {
+			s.mu.Lock()
+			s.streamAuth = vals[0]
+			s.mu.Unlock()
+		}
+	}
+	<-stream.Context().Done()
+	return status.FromContextError(stream.Context().Err()).Err()
+}
+
+func TestCloudDriveDownloader_RPCTimeoutAndInterceptor(t *testing.T) {
+	lis := bufconn.Listen(1024 * 1024)
+	srv := grpc.NewServer()
+	backend := &testGRPCCloudDriveServer{}
+	clouddrive.RegisterCloudDriveFileSrvServer(srv, backend)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		_ = lis.Close()
+	})
+
+	dl := NewCloudDriveDownloader()
+	dl.token = "secret-token"
+	dl.savePath = "/115open/Bangumi"
+	dl.rpcTimeout = 50 * time.Millisecond
+	dl.limiter = rate.NewLimiter(rate.Inf, 1)
+
+	opts := append(
+		dl.dialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return lis.DialContext(ctx)
+		}),
+	)
+	conn, err := grpc.NewClient("passthrough:///bufnet", opts...)
+	if err != nil {
+		t.Fatalf("grpc.NewClient error: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	dl.conn = conn
+	dl.rpc = clouddrive.NewCloudDriveFileSrvClient(conn)
+
+	// 1. Unary interceptor 注入 Bearer token，Check 正常通过
+	if err := dl.Check(context.Background()); err != nil {
+		t.Fatalf("Check error: %v", err)
+	}
+	backend.mu.Lock()
+	gotUnaryAuth := backend.unaryAuth
+	backend.mu.Unlock()
+	if gotUnaryAuth != "Bearer secret-token" {
+		t.Fatalf("unary authorization = %q, want %q", gotUnaryAuth, "Bearer secret-token")
+	}
+
+	// 2. 调用方 ctx 未取消，Unary RPC 触发 DefaultServiceConfig 单次超时应返回 NetworkError
+	_, err = dl.ListTorrents(context.Background())
 	if err == nil {
-		t.Fatal("expected timeout error")
+		t.Fatal("expected unary timeout error")
 	}
 	if !apperrors.IsNetworkError(err) {
-		t.Fatalf("expected NetworkError on per-RPC timeout, got: %v", err)
+		t.Fatalf("expected NetworkError on unary per-RPC timeout, got: %v", err)
 	}
 
-	// 若是调用方主动取消 ctx，则不视为 NetworkError
+	// 3. Stream RPC 同样由 StreamInterceptor 注入 token 且受 DefaultServiceConfig 超时保护
+	_, err = dl.listSubFiles(context.Background(), "/115open/Bangumi", true)
+	if err == nil {
+		t.Fatal("expected stream timeout error")
+	}
+	if !apperrors.IsNetworkError(err) {
+		t.Fatalf("expected NetworkError on stream per-RPC timeout, got: %v", err)
+	}
+	backend.mu.Lock()
+	gotStreamAuth := backend.streamAuth
+	backend.mu.Unlock()
+	if gotStreamAuth != "Bearer secret-token" {
+		t.Fatalf("stream authorization = %q, want %q", gotStreamAuth, "Bearer secret-token")
+	}
+
+	// 4. 若是调用方主动取消 ctx，则不视为 NetworkError
 	callerCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err = dl.ListTorrents(callerCtx)
@@ -229,5 +322,153 @@ func TestCloudDriveDownloader_RenameIgnoresCleanupPermissionError(t *testing.T) 
 	}
 	if len(rpc.renames) != 1 || len(rpc.moves) != 1 {
 		t.Fatalf("expected rename and move to complete, got renames=%+v moves=%+v", rpc.renames, rpc.moves)
+	}
+}
+
+type stubCloudDriveCheckRPC struct {
+	clouddrive.CloudDriveFileSrvClient
+
+	mu               sync.Mutex
+	file             *clouddrive.CloudDriveFile
+	findErr          error
+	cfgHits          int
+	createFolderHits int
+}
+
+func (s *stubCloudDriveCheckRPC) FindFileByPath(_ context.Context, _ *clouddrive.FindFileByPathRequest, _ ...grpc.CallOption) (*clouddrive.CloudDriveFile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.findErr != nil {
+		return nil, s.findErr
+	}
+	return s.file, nil
+}
+
+func (s *stubCloudDriveCheckRPC) CreateFolder(_ context.Context, _ *clouddrive.CreateFolderRequest, _ ...grpc.CallOption) (*clouddrive.CreateFolderResult, error) {
+	s.mu.Lock()
+	s.createFolderHits++
+	s.mu.Unlock()
+	return &clouddrive.CreateFolderResult{
+		Result: &clouddrive.FileOperationResult{Success: true},
+	}, nil
+}
+
+func (s *stubCloudDriveCheckRPC) GetCloudAPIConfig(_ context.Context, _ *clouddrive.GetCloudAPIConfigRequest, _ ...grpc.CallOption) (*clouddrive.CloudAPIConfig, error) {
+	s.mu.Lock()
+	s.cfgHits++
+	s.mu.Unlock()
+	return &clouddrive.CloudAPIConfig{MaxQueriesPerSecond: 5}, nil
+}
+
+func TestCloudDriveDownloader_CheckInitializesOnceAndIsReadOnlyAfterwards(t *testing.T) {
+	rpc := &stubCloudDriveCheckRPC{
+		file: &clouddrive.CloudDriveFile{
+			FullPathName:       "/115open/Bangumi",
+			IsDirectory:        true,
+			CanOfflineDownload: true,
+			CloudAPI: &clouddrive.CloudAPI{
+				Name:     "115open",
+				UserName: "uid-1",
+			},
+		},
+	}
+
+	dl := NewCloudDriveDownloader()
+	dl.rpc = rpc
+	dl.token = "valid-token"
+	dl.savePath = "/115open/Bangumi"
+
+	// 1. 首次 Check 固化 savePath / cloudName / cloudAcctID / limiter
+	if err := dl.Check(context.Background()); err != nil {
+		t.Fatalf("first Check error: %v", err)
+	}
+	if dl.cloudName != "115open" || dl.cloudAcctID != "uid-1" || dl.limiter == nil || dl.limiter.Limit() != rate.Limit(5) {
+		t.Fatalf("unexpected initialized state: cloudName=%q cloudAcctID=%q limiter=%v", dl.cloudName, dl.cloudAcctID, dl.limiter)
+	}
+	if rpc.cfgHits != 1 {
+		t.Fatalf("GetCloudAPIConfig hits = %d, want 1", rpc.cfgHits)
+	}
+
+	// 2. 运行期并发再次 Check 与 resolvePath，应只读不改写字段且无 data race
+	rpc.mu.Lock()
+	rpc.file = &clouddrive.CloudDriveFile{
+		FullPathName:       "/115open/Changed",
+		IsDirectory:        true,
+		CanOfflineDownload: true,
+		CloudAPI: &clouddrive.CloudAPI{
+			Name:     "other",
+			UserName: "uid-2",
+		},
+	}
+	rpc.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_ = dl.Check(context.Background())
+		})
+		wg.Go(func() {
+			if got := dl.resolvePath("Anime/S1"); got != "/115open/Bangumi/Anime/S1" {
+				t.Errorf("resolvePath = %q, want /115open/Bangumi/Anime/S1", got)
+			}
+		})
+	}
+	wg.Wait()
+
+	if dl.savePath != "/115open/Bangumi" || dl.cloudName != "115open" || dl.cloudAcctID != "uid-1" {
+		t.Fatalf("subsequent Check mutated initialized fields: savePath=%q cloudName=%q cloudAcctID=%q", dl.savePath, dl.cloudName, dl.cloudAcctID)
+	}
+	if rpc.cfgHits != 1 {
+		t.Fatalf("subsequent Check should not re-fetch GetCloudAPIConfig, hits = %d", rpc.cfgHits)
+	}
+}
+
+func TestCloudDriveDownloader_CheckRequiresExistingSavePath(t *testing.T) {
+	rpc := &stubCloudDriveCheckRPC{
+		findErr: status.Error(codes.NotFound, "path not found"),
+	}
+
+	dl := NewCloudDriveDownloader()
+	dl.rpc = rpc
+	dl.token = "valid-token"
+	dl.savePath = "/115open/Bangumi"
+
+	err := dl.Check(context.Background())
+	if err == nil {
+		t.Fatal("expected error when SavePath does not exist")
+	}
+	if apperrors.IsNetworkError(err) {
+		t.Fatalf("missing SavePath should not be classified as NetworkError: %v", err)
+	}
+	if rpc.createFolderHits != 0 {
+		t.Fatalf("Check must not auto-create SavePath, CreateFolder hits = %d", rpc.createFolderHits)
+	}
+}
+
+func TestCloudDriveDownloader_GetTorrentFilesReturnsErrorWhenMissing(t *testing.T) {
+	rpc := &fakeCloudDriveRPC{
+		subReplies: map[string][]*clouddrive.SubFilesReply{
+			"/115open/Bangumi/TestAnime/Season 1": {
+				{SubFiles: nil},
+			},
+		},
+	}
+	dl := NewCloudDriveDownloader()
+	dl.rpc = rpc
+	dl.savePath = "/115open/Bangumi"
+	dl.cloudName = "115open"
+	dl.cloudAcctID = "uid-1"
+	dl.taskFolders["missinghash"] = "/115open/Bangumi/TestAnime/Season 1"
+	dl.offlineMeta["missinghash"] = cloudDriveOfflineMeta{
+		fileID: "fid-missing",
+		name:   "[ANi] Missing - 01.mkv",
+	}
+
+	files, err := dl.GetTorrentFiles(context.Background(), "missinghash")
+	if err == nil {
+		t.Fatalf("expected error when downloaded entry is missing, got files=%v", files)
+	}
+	if apperrors.IsNetworkError(err) {
+		t.Fatalf("missing entry should not be classified as NetworkError: %v", err)
 	}
 }

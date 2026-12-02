@@ -2,9 +2,8 @@ import type { LoginSuccess, Update } from '#/auth';
 import type { ApiSuccess } from '#/api';
 
 export const apiAuth = {
-  async login(username: string, password: string) {
+  async login(password: string) {
     const formData = new URLSearchParams({
-      username,
       password,
     });
 
@@ -31,9 +30,8 @@ export const apiAuth = {
     return data;
   },
 
-  async update(username: string, password: string) {
+  async update(password: string) {
     const { data } = await axios.post<Update>('api/v1/auth/update', {
-      username,
       password,
     });
 

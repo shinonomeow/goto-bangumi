@@ -13,21 +13,13 @@ const { user, update } = useAuth();
     css="w-365"
   >
     <div space-y-16>
-      <ab-label :label="$t('topbar.profile.username')">
-        <input
-          v-model="user.username"
-          type="text"
-          :placeholder="$t('topbar.profile.username')"
-          ab-input
-        />
-      </ab-label>
-
       <ab-label :label="$t('topbar.profile.password')">
         <input
           v-model="user.password"
           type="password"
           :placeholder="$t('topbar.profile.password')"
           ab-input
+          @keyup.enter="update"
         />
       </ab-label>
 

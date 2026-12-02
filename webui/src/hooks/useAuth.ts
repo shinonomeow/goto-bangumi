@@ -18,20 +18,15 @@ export const useAuth = createSharedComposable(() => {
   });
 
   const user = reactive<User>({
-    username: '',
     password: '',
   });
 
   function clearUser() {
-    user.username = '';
     user.password = '';
   }
 
   function formVerify() {
-    if (user.username === '') {
-      message.warning(t('notify.please_enter', [t('topbar.profile.username')]));
-      return false;
-    } else if (user.password === '') {
+    if (user.password === '') {
       message.warning(t('notify.please_enter', [t('topbar.profile.password')]));
       return false;
     } else if (user.password.length < 8) {
@@ -46,7 +41,7 @@ export const useAuth = createSharedComposable(() => {
     if (!formVerify()) return;
 
     apiAuth
-      .login(user.username, user.password)
+      .login(user.password)
       .then(() => {
         isLoggedIn.value = true;
         clearUser();
@@ -77,7 +72,7 @@ export const useAuth = createSharedComposable(() => {
   function update() {
     if (!formVerify()) return;
 
-    apiAuth.update(user.username, user.password).then((res) => {
+    apiAuth.update(user.password).then((res) => {
       if (res.message.toLocaleLowerCase() === 'update success') {
         clearUser();
         message.success(t('notify.update_success'));

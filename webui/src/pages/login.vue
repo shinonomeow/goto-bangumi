@@ -10,15 +10,6 @@ const { user, login } = useAuth();
   <div wh-screen f-cer bg-page>
     <ab-container :title="$t('login.title')" w-365 max-w="90%">
       <div space-y-16>
-        <ab-label :label="$t('login.username')">
-          <input
-            v-model="user.username"
-            type="text"
-            placeholder="username"
-            ab-input
-          />
-        </ab-label>
-
         <ab-label :label="$t('login.password')">
           <input
             v-model="user.password"

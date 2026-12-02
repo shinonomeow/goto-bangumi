@@ -29,6 +29,15 @@ const items: SettingItem<RssParser>[] = [
     type: 'input',
   },
   {
+    configKey: 'tmdb_api_key',
+    label: () => t('config.parser_set.tmdb_api_key'),
+    type: 'input',
+    prop: {
+      type: 'text',
+      placeholder: 'TMDB API Key',
+    },
+  },
+  {
     configKey: 'include',
     label: () => t('config.parser_set.include'),
     type: 'dynamic-tags',

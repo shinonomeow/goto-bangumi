@@ -6,14 +6,14 @@ const { t } = useMyI18n();
 const { getSettingGroup } = useConfigStore();
 
 const downloader = getSettingGroup('downloader');
-const downloaderType: DownloaderType = ['qbittorrent'];
+const downloaderType: DownloaderType = ['qbittorrent', 'clouddrive2'];
 
 const items: SettingItem<Downloader>[] = [
   {
     configKey: 'type',
     label: () => t('config.downloader_set.type'),
     type: 'select',
-    css: 'w-115',
+    css: 'w-140',
     prop: {
       items: downloaderType,
     },
@@ -24,31 +24,31 @@ const items: SettingItem<Downloader>[] = [
     type: 'input',
     prop: {
       type: 'text',
-      placeholder: '127.0.0.1:8989',
+      placeholder: '127.0.0.1:8080',
     },
   },
   {
-    configKey: 'username',
-    label: () => t('config.downloader_set.username'),
+    configKey: 'token',
+    label: () => t('config.downloader_set.token'),
     type: 'input',
     prop: {
       type: 'text',
-      placeholder: 'admin',
-    },
-  },
-  {
-    configKey: 'password',
-    label: () => t('config.downloader_set.password'),
-    type: 'input',
-    prop: {
-      type: 'text',
-      placeholder: 'admindmin',
+      placeholder: 'API token',
     },
     bottomLine: true,
   },
   {
     configKey: 'path',
     label: () => t('config.downloader_set.path'),
+    type: 'input',
+    prop: {
+      type: 'text',
+      placeholder: '/downloads/Bangumi',
+    },
+  },
+  {
+    configKey: 'media_path',
+    label: () => t('config.downloader_set.media_path'),
     type: 'input',
     prop: {
       type: 'text',

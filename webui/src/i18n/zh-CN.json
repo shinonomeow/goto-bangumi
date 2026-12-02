@@ -4,31 +4,20 @@
     "cancel": "取消",
     "downloader_set": {
       "host": "下载器地址",
-      "password": "密码",
+      "media_path": "媒体库路径",
       "path": "下载地址",
       "ssl": "SSL",
       "title": "下载设置",
-      "type": "下载器类型",
-      "username": "用户名"
-    },
-    "experimental_openai_set": {
-      "api_base": "OpenAI API Base URL (Azure entrypoint)",
-      "api_key": "OpenAI API Key",
-      "api_type": "OpenAI API 类型",
-      "api_version": "Azure OpenAI 版本",
-      "deployment_id": "Azure OpenAI Deployment ID",
-      "enable": "启用 OpenAI",
-      "model": "OpenAI 模型",
-      "title": "实验功能设置",
-      "warning": "警告：实验功能尚未稳定，请谨慎使用"
+      "token": "Token",
+      "type": "下载器类型"
     },
     "manage_set": {
-      "delete_bad_torrent": "删除坏种",
       "enable": "启用",
       "eps": "番剧补全",
       "group_tag": "添加组标签",
       "method": "重命名方式",
-      "title": "番剧管理设置"
+      "title": "重命名设置",
+      "year": "添加年份"
     },
     "media_player_set": {
       "title": "播放器设置",
@@ -59,6 +48,7 @@
       "mikan_custom_url": "自定义 Mikan 网址",
       "source": "数据源",
       "title": "解析设置",
+      "tmdb_api_key": "TMDB API Key",
       "token": "Token",
       "type": "解析类型",
       "url": "自定义网址"

@@ -37,7 +37,7 @@ const items: SettingItem<Proxy>[] = [
     label: () => t('config.proxy_set.port'),
     type: 'input',
     prop: {
-      type: 'text',
+      type: 'number',
       placeholder: '7890',
     },
   },

@@ -9,6 +9,5 @@ export interface Update extends LoginSuccess {
 }
 
 export interface User {
-  username: string;
   password: string;
 }

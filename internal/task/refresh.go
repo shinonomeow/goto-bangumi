@@ -70,6 +70,7 @@ func (t *RSSRefreshTask) Run(ctx context.Context) error {
 			return err
 		}
 		slog.Debug("[refresh] 刷新 RSS 源", "名称", rss.Name, "URL", rss.Link)
+		// 先刷新 Bandumi 然后下载
 		t.refresher.FindNewBangumi(ctx, rss)
 		if err := ctx.Err(); err != nil {
 			return err

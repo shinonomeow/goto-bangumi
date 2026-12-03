@@ -4,4 +4,6 @@
 TaskRunner handler 必须自行处理可重试错误并只返回延迟时间；handler 返回 Err 表示错误不可重试，Runner 应立即终止该任务
 CloudDrive2 的 proto 文件从 <https://www.clouddrive2.com/api/clouddrive.proto> 下载到 proto/clouddrive.proto
 
+项目还在早期阶段,不要被现有的代码影响
+不要为了兼容而写补丁代码, 要及时全面的重构
 遇到问题和我说, 不要自己干

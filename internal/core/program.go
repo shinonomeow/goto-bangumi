@@ -455,7 +455,9 @@ func (p *Program) buildRuntime(cfg *conf.Config) (*runtime, error) {
 		return nil, fmt.Errorf("[program] 初始化网络客户端失败: %w", err)
 	}
 	network.SetDefault(netClient)
-	parser.Init(&cfg.Parser)
+	bangumiParser := parser.New(netClient, &cfg.Parser)
+	parser.SetDefault(bangumiParser)
+	parser.InitTitleRules()
 	notification.NotificationClient.Init(&cfg.Notification)
 	rename.Init(&cfg.Rename)
 
@@ -470,7 +472,7 @@ func (p *Program) buildRuntime(cfg *conf.Config) (*runtime, error) {
 
 	// 创建 taskrunner 并注册各阶段处理器
 	renamer := rename.New(p.db, downloader)
-	refresher := refresh.New(p.db)
+	refresher := refresh.New(p.db, bangumiParser)
 	runner := taskrunner.New(8, 4)
 	runner.Register(taskrunner.PhaseAdding, handlers.NewAddHandler(p.db, downloader))                   // 添加到下载器（持有下载槽位）
 	runner.RegisterBatch(taskrunner.PhaseDownloading, handlers.NewDownloadingHandler(p.db, downloader)) // 批量检查入列与下载进度

@@ -16,8 +16,8 @@ import (
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
 	"goto-bangumi/internal/notification"
+	"goto-bangumi/internal/parser"
 	"goto-bangumi/internal/poster"
-	"goto-bangumi/internal/refresh"
 	"goto-bangumi/internal/rss"
 )
 
@@ -97,7 +97,7 @@ func WithRSSGetter(getter rss.Getter) Option {
 	return func(s *Server) { s.rssGetter = getter }
 }
 
-// WithTorrentAnalyser 注入种子元信息解析回调（默认使用 refresh.TorrentToBangumi）。
+// WithTorrentAnalyser 注入种子元信息解析回调（默认使用 parser.TorrentToBangumi）。
 func WithTorrentAnalyser(fn func(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error)) Option {
 	return func(s *Server) {
 		if fn != nil {
@@ -157,7 +157,7 @@ func NewServer(port int, webuiFS fs.FS, opts ...Option) *Server {
 		readLog:        logger.ReadLog,
 		clearLog:       logger.ClearLog,
 		testNotify:     notification.SendTest,
-		analyseTorrent: refresh.TorrentToBangumi,
+		analyseTorrent: parser.TorrentToBangumi,
 		version:        defaultVersion,
 		httpServer: &http.Server{
 			Addr:              fmt.Sprintf(":%d", port),

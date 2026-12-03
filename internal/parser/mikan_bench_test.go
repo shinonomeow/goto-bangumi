@@ -15,8 +15,6 @@ var benchMikan3751HTML []byte
 var benchMikan3790HTML []byte
 
 func BenchmarkFindRSSLink(b *testing.B) {
-	parser := NewMikanParser()
-
 	benchmarks := []struct {
 		name     string
 		htmlData []byte
@@ -29,7 +27,7 @@ func BenchmarkFindRSSLink(b *testing.B) {
 	for _, bm := range benchmarks {
 		b.Run(bm.name, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
-				_ = parser.findRSSLink(bm.htmlData)
+				_ = findRSSLink(bm.htmlData)
 			}
 		})
 	}
@@ -37,18 +35,15 @@ func BenchmarkFindRSSLink(b *testing.B) {
 
 // BenchmarkFindRSSLink_Parallel 测试并发性能
 func BenchmarkFindRSSLink_Parallel(b *testing.B) {
-	parser := NewMikanParser()
-
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			_ = parser.findRSSLink(benchMikan3751HTML)
+			_ = findRSSLink(benchMikan3751HTML)
 		}
 	})
 }
 
 // BenchmarkParseHTML 测试完整页面解析性能（RSS + 标题 + 封面）
 func BenchmarkParseHTML(b *testing.B) {
-	parser := NewMikanParser()
 	const pageURL = "https://mikanani.me/Home/Episode/8c94c1699735481c8b2b18dba38908042f53adcc"
 
 	benchmarks := []struct {
@@ -63,7 +58,7 @@ func BenchmarkParseHTML(b *testing.B) {
 	for _, bm := range benchmarks {
 		b.Run(bm.name, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
-				_, _ = parser.parseHTML(bm.htmlData, pageURL)
+				_, _ = parseMikanHTML(bm.htmlData, pageURL)
 			}
 		})
 	}

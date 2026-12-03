@@ -9,6 +9,7 @@ import (
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
+	"goto-bangumi/internal/parser"
 	"goto-bangumi/internal/rss"
 	"goto-bangumi/internal/taskrunner"
 )
@@ -17,14 +18,25 @@ import (
 // -> 如果有 调用 filter, 反回符合条件的种子
 // -> 如果没有, 先过一下基础 filter, 然后调用 解析
 
-// Refresher 封装了刷新操作所需的数据库依赖
+// Refresher 封装了刷新操作所需的数据库与解析器依赖
 type Refresher struct {
-	db *database.DB
+	db     *database.DB
+	parser *parser.Parser
 }
 
-// New 创建 Refresher 实例
-func New(db *database.DB) *Refresher {
-	return &Refresher{db: db}
+// New 创建 Refresher 实例；p 为 nil 时默认使用 parser.Default()
+func New(db *database.DB, p *parser.Parser) *Refresher {
+	return &Refresher{
+		db:     db,
+		parser: p,
+	}
+}
+
+func (r *Refresher) bangumiParser() *parser.Parser {
+	if r.parser != nil {
+		return r.parser
+	}
+	return parser.Default()
 }
 
 func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torrent {
@@ -61,12 +73,38 @@ func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) 
 		// 先过一下基础 filter
 		if err != nil && errors.Is(err, apperrors.ErrNotFound) {
 			slog.Debug("[FindNewBangumi]没有找到番剧信息，可能是新的番剧", "种子名称", t.Name, "error", err)
-			if FilterTorrent(t, rssItem.IncludeFilter, rssItem.ExcludeFilter) {
+			if parser.FilterTorrent(t, rssItem.IncludeFilter, rssItem.ExcludeFilter) {
 				// 要进行一个去重, 一些torrent 是没必要都解析的
 				// 进行 metaparser 解析
 				slog.Info("[FindNewBangumi]发现新的番剧", "种子名称", t.Name)
 				r.createBangumi(ctx, t, rssItem)
 			}
+		}
+	}
+}
+
+func (r *Refresher) createBangumi(ctx context.Context, torrent *model.Torrent, rssItem *model.RSSItem) {
+	bangumi, err := r.bangumiParser().TorrentToBangumi(ctx, torrent, rssItem.Link)
+	if err != nil {
+		if errors.Is(err, apperrors.ErrConfig) {
+			slog.Error("[createBangumi] 配置有误，跳过该番剧的添加，请检查配置", "种子名称", torrent.Name, "error", err)
+		} else {
+			slog.Warn("[createBangumi] 暂时性错误，跳过该番剧的添加，下轮刷新重试", "种子名称", torrent.Name, "error", err)
+		}
+		return
+	}
+	// 对 mikan 部份错误进行处理
+
+	if bangumi != nil {
+		slog.Debug("createBangumi", "名称", bangumi.OfficialTitle)
+		// if torrent.Homepage != "" && bangumi.MikanItem == nil {
+		// 	// 这里对应 mikan 未添加的情况, 一般出现在季度初
+		// 	// TODO: 没想好怎么处理, 先放着
+		// }
+		// 对 bangumi 进行处理，要看看有没有相同的 bangumi 项
+		// 有相同的就只更新metadata
+		if err := r.db.Bangumi.Create(bangumi); err != nil {
+			slog.Error("[createBangumi] 创建番剧失败", "种子名称", torrent.Name, "error", err)
 		}
 	}
 }
@@ -81,7 +119,7 @@ func (r *Refresher) RefreshRSS(ctx context.Context, url string, runner *taskrunn
 		if err != nil {
 			continue
 		}
-		if FilterTorrent(t, metaData.IncludeFilter, metaData.ExcludeFilter) {
+		if parser.FilterTorrent(t, metaData.IncludeFilter, metaData.ExcludeFilter) {
 			t.Bangumi = metaData
 			_ = r.db.Torrent.Create(ctx, t)
 			runner.Submit(taskrunner.NewAddTask(t, t.Bangumi))

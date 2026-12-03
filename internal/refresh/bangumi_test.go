@@ -29,7 +29,7 @@ func TestFindNewBangumi_NormalFlow(t *testing.T) {
 		Name: "我的番组",
 		Link: rssURL,
 	}
-	r := New(db)
+	r := New(db, nil)
 	r.FindNewBangumi(context.Background(), rssItem)
 
 	// 等待 goroutine 完成
@@ -90,7 +90,7 @@ func TestGetTorrents(t *testing.T) {
 	defer db.Close()
 
 	rssURL := "https://mikanani.me/RSS/MyBangumi?token=test"
-	r := New(db)
+	r := New(db, nil)
 	torrents := r.getTorrents(context.Background(), rssURL)
 
 	// 验证返回的种子数量
@@ -126,7 +126,7 @@ func TestGetTorrents_WithExisting(t *testing.T) {
 
 	ctx := context.Background()
 
-	r := New(db)
+	r := New(db, nil)
 	// 第一次获取
 	firstTorrents := r.getTorrents(ctx, rssURL)
 	if len(firstTorrents) == 0 {
@@ -152,13 +152,6 @@ func TestRefreshRSS(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// 设置 parser config，让 FindNewBangumi 创建的 bangumi 带上 exclude filter
-	oldConfig := parser.ParserConfig
-	parser.ParserConfig = &conf.RssParserConfig{
-		Filter: []string{"合集"},
-	}
-	defer func() { parser.ParserConfig = oldConfig }()
-
 	// 1. 初始化内存数据库
 	memoryDB := ":memory:"
 	db, err := database.NewDB(&memoryDB)
@@ -179,7 +172,11 @@ func TestRefreshRSS(t *testing.T) {
 		t.Fatalf("创建 RSS 失败: %v", err)
 	}
 
-	r := New(db)
+	// 注入带 exclude filter 的独立 Parser，避免修改全局状态
+	p := parser.New(nil, &conf.RssParserConfig{
+		Filter: []string{"合集"},
+	})
+	r := New(db, p)
 
 	// 3. 调用 FindNewBangumi 发现新番并创建 Bangumi + EpisodeMetadata
 	r.FindNewBangumi(ctx, rssItem)
@@ -252,7 +249,7 @@ func TestFindNewBangumi_FilterDirection(t *testing.T) {
 		}
 		defer db.Close()
 
-		r := New(db)
+		r := New(db, nil)
 		r.FindNewBangumi(ctx, &model.RSSItem{
 			Name:          "败犬女主太多了！",
 			Link:          rssURL,
@@ -277,7 +274,7 @@ func TestFindNewBangumi_FilterDirection(t *testing.T) {
 		}
 		defer db.Close()
 
-		r := New(db)
+		r := New(db, nil)
 		r.FindNewBangumi(ctx, &model.RSSItem{
 			Name:          "败犬女主太多了！",
 			Link:          rssURL,
@@ -292,4 +289,62 @@ func TestFindNewBangumi_FilterDirection(t *testing.T) {
 			t.Fatalf("IncludeFilter 未命中任何种子，但仍创建了 %d 个番剧", len(bangumis))
 		}
 	})
+}
+
+func TestCreateBangumi(t *testing.T) {
+	// 创建内存数据库，测试完成后自动释放
+	memoryDB := ":memory:"
+	db, err := database.NewDB(&memoryDB)
+	if err != nil {
+		t.Fatalf("创建测试数据库失败: %v", err)
+	}
+	defer db.Close()
+
+	torrent := &model.Torrent{
+		Name:     "[ANi] Chitose Is in the Ramune Bottle / 弹珠汽水瓶里的千岁同学 - 02 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
+		Link:     "magnet:?xt=urn:btih:EXAMPLE1",
+		Homepage: "https://mikanani.me/Home/Episode/7c8c41e409922d9f2c34a726c92e77daf05558ff",
+	}
+	rssLink := "https://mikanani.me/RSS/Search?searchstr=ANI"
+	rssItem := &model.RSSItem{
+		Name: "ANI",
+		Link: rssLink,
+	}
+
+	// 调用被测函数
+	r := &Refresher{db: db}
+	r.createBangumi(context.Background(), torrent, rssItem)
+
+	// 验证数据库中是否创建了番剧
+	bangumi, err := db.Bangumi.GetByOfficialTitle("弹珠汽水瓶里的千岁同学")
+	if err != nil {
+		t.Fatalf("查询番剧失败: %v", err)
+	}
+	if bangumi == nil {
+		t.Fatal("未找到期望的番剧: 弹珠汽水瓶里的千岁同学")
+	}
+
+	// 验证基础信息
+	if bangumi.OfficialTitle != "弹珠汽水瓶里的千岁同学" {
+		t.Errorf("OfficialTitle = %v, want 弹珠汽水瓶里的千岁同学", bangumi.OfficialTitle)
+	}
+	if bangumi.Year != "2025" {
+		t.Errorf("Year = %v, want 2025", bangumi.Year)
+	}
+	if bangumi.Season != 1 {
+		t.Errorf("Season = %v, want 1", bangumi.Season)
+	}
+	if bangumi.RSSLink != rssLink {
+		t.Errorf("RSSLink = %v, want %v", bangumi.RSSLink, rssLink)
+	}
+
+	// 验证 MikanItem
+	if bangumi.MikanID == nil || *bangumi.MikanID != 3774 {
+		t.Errorf("MikanID = %v, want 3774", bangumi.MikanID)
+	}
+
+	// 验证 TmdbItem
+	if bangumi.TmdbID == nil || *bangumi.TmdbID != 261343 {
+		t.Errorf("TmdbID = %v, want 261343", bangumi.TmdbID)
+	}
 }

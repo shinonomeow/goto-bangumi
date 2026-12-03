@@ -2,7 +2,6 @@ package parser
 
 import (
 	"fmt"
-	"log/slog"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,69 +19,68 @@ type PathInfo struct {
 //   - "进击的巨人 (2013)/Season 1"
 //   - "进击的巨人/Season 2"
 //   - "Frieren (2023)/Season 01"
-func ParsePath(relativePath string) *PathInfo {
-	// 从中拿到 bangumi name,season, year
-	parts := strings.Split(relativePath, string(filepath.Separator))
-	if len(parts) != 2 {
-		slog.Error("[parser] Invalid relative path format", "relativePath", relativePath)
-		return nil
-	}
-
-	bangumiPart := parts[0] // BangumiName (Year)
-	seasonPart := parts[1]  // Season \d
-
-	info := &PathInfo{
-		BangumiName:  "",
-		Year:         "",
-		SeasonNumber: 1, // 默认值
+func ParsePath(relativePath string) (PathInfo, error) {
+	// 从中拿到 bangumi name, season, year
+	bangumiPart, seasonPart, ok := strings.Cut(relativePath, string(filepath.Separator))
+	if !ok || strings.ContainsRune(seasonPart, filepath.Separator) {
+		return PathInfo{}, fmt.Errorf("invalid relative path format: %q", relativePath)
 	}
 
 	// 1. 从 bangumiPart 提取 bangumi name 和 year（可选）
-	info.BangumiName, info.Year = parseBangumiPart(bangumiPart)
+	name, year := parseBangumiPart(bangumiPart)
 
 	// 2. 从 seasonPart 提取 season number
 	season, err := parseSeasonPart(seasonPart)
 	if err != nil {
-		slog.Error("[parser] Failed to parse season part", "seasonPart", seasonPart, "error", err)
-		return nil
+		return PathInfo{}, fmt.Errorf("parse season part %q: %w", seasonPart, err)
 	}
-	info.SeasonNumber = season
 
-	return info
+	return PathInfo{
+		BangumiName:  name,
+		Year:         year,
+		SeasonNumber: season,
+	}, nil
 }
 
 // parseBangumiPart 从 bangumiPart 中提取 bangumi name 和 year
 // 例如: "进击的巨人 (2013)" -> name: "进击的巨人", year: "2013"
 //
 //	"进击的巨人" -> name: "进击的巨人", year: ""
-func parseBangumiPart(bangumiPart string) (name, year string) {
-	name = bangumiPart
-	year = ""
+func parseBangumiPart(bangumiPart string) (string, string) {
+	trimmed := strings.TrimSpace(bangumiPart)
 
 	// 检查是否有括号包裹的年份
-	if !strings.HasSuffix(bangumiPart, ")") {
-		return strings.TrimSpace(name), year
+	before, ok := strings.CutSuffix(trimmed, ")")
+	if !ok {
+		return trimmed, ""
 	}
 
 	// 找到最后一个 "(" 的位置
-	idx := strings.LastIndex(bangumiPart, "(")
-	if idx == -1 {
-		return strings.TrimSpace(name), year
+	idx := strings.LastIndexByte(before, '(')
+	if idx < 0 {
+		return trimmed, ""
 	}
 
-	// 提取括号内的内容
-	possibleYear := strings.TrimSpace(bangumiPart[idx+1 : len(bangumiPart)-1])
+	// 提取括号内的内容并检查是否是 4 位数字
+	possibleYear := strings.TrimSpace(before[idx+1:])
+	if isFourDigits(possibleYear) {
+		return strings.TrimSpace(before[:idx]), possibleYear
+	}
 
-	// 检查是否是4位数字
-	if len(possibleYear) == 4 {
-		if _, err := strconv.Atoi(possibleYear); err == nil {
-			// 确实是年份
-			year = possibleYear
-			name = strings.TrimSpace(bangumiPart[:idx])
+	return trimmed, ""
+}
+
+// isFourDigits 判断字符串是否为 4 位 ASCII 数字
+func isFourDigits(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for i := range 4 {
+		if s[i] < '0' || s[i] > '9' {
+			return false
 		}
 	}
-
-	return name, year
+	return true
 }
 
 // parseSeasonPart 从 seasonPart 中提取 season number
@@ -90,17 +88,17 @@ func parseBangumiPart(bangumiPart string) (name, year string) {
 //
 //	"Season 01" -> 1
 //	"season 2" -> 2
-func parseSeasonPart(seasonPart string) (int,error) {
-	// 移除 "season" 前缀（不区分大小写）
-	seasonStrs := strings.Split(seasonPart, " ")
-	seasonStr := seasonStrs[len(seasonStrs)-1]
-	seasonStr = strings.TrimSpace(seasonStr)
-
-	// 尝试转换为数字
-	if num, err := strconv.Atoi(seasonStr); err == nil {
-		return num,nil
+func parseSeasonPart(seasonPart string) (int, error) {
+	// 校验并移除 "season" 前缀（不区分大小写）
+	fields := strings.Fields(seasonPart)
+	if len(fields) != 2 || !strings.EqualFold(fields[0], "season") {
+		return 0, fmt.Errorf("invalid season format: %q", seasonPart)
 	}
 
-	// 解析失败，返回默认值
-	return 1, fmt.Errorf("invalid season format: %s", seasonPart)
+	// 尝试转换为数字
+	num, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, fmt.Errorf("invalid season number in %q: %w", seasonPart, err)
+	}
+	return num, nil
 }

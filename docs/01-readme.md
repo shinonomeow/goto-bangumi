@@ -27,8 +27,8 @@
 - **RSS 解析 `internal/rss`**：解析 RSS XML，将条目转换为种子列表。
 - **标题与元数据解析 `internal/parser`**：
   - 标题基础解析复用上游 `github.com/shinonomeow/AniTitleParser`（固定补丁目录 `./config/patches`）。
-  - 提供零正则 Mikan 解析、TMDB 查询与本地路径解析。
-- **刷新分析 `internal/refresh`**：对比新种子、识别新番剧（Mikan / TMDB / 标题解析）、按过滤规则筛选并提交任务。
+  - 提供零正则 Mikan 解析、TMDB 查询、本地路径解析，以及种子到番剧的多源聚合解析（`TorrentToBangumi`）与正则过滤（`FilterTorrent`）。
+- **刷新编排 `internal/refresh`**：拉取 RSS 对比新种子、调用 `parser` 识别与过滤新番剧、入库并提交下载任务。
 - **任务流转 `internal/taskrunner`**：管理种子的生命周期（添加、批量检查与下载监控、重命名），支持单任务并发与批量轮询阶段，以种子 URL 去重，同一时间一个种子只进入一次。
 - **定时调度 `internal/scheduler` / `internal/task`**：按配置周期定时触发 RSS 刷新任务。
 - **种子下载 `internal/download`**：抽象下载器接口（支持 qBittorrent / CloudDrive / Alist），提供添加下载、批量状态列表、文件查询、移动与重命名。

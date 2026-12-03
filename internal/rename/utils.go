@@ -35,10 +35,10 @@ func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*mode
 	if err != nil {
 		return nil, fmt.Errorf("resolve relative path for %s (path=%s): %w", torrent.Name, savePath, err)
 	}
-	pathInfo := parser.ParsePath(relativePath)
+	pathInfo, err := parser.ParsePath(relativePath)
 	// 不解析非标准的路径
-	if pathInfo == nil {
-		return nil, fmt.Errorf("parse path info failed for %s (relativePath=%s)", torrent.Name, relativePath)
+	if err != nil {
+		return nil, fmt.Errorf("parse path info failed for %s (relativePath=%s): %w", torrent.Name, relativePath, err)
 	}
 	// 去数据库中查找 bangumi 信息
 	var bangumi *model.Bangumi

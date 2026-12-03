@@ -10,7 +10,7 @@ import (
 
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
-	"goto-bangumi/internal/refresh"
+	"goto-bangumi/internal/parser"
 	"goto-bangumi/internal/rss"
 )
 
@@ -131,7 +131,7 @@ func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, t := range newTorrents {
-		if !refresh.FilterTorrent(t, b.IncludeFilter, b.ExcludeFilter) {
+		if !parser.FilterTorrent(t, b.IncludeFilter, b.ExcludeFilter) {
 			continue
 		}
 		t.BangumiID = b.ID

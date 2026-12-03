@@ -289,3 +289,153 @@ func TestCreateBangumi(t *testing.T) {
 		t.Errorf("TmdbID = %v, want 261343", bangumi.TmdbID)
 	}
 }
+
+func TestBangumiSources_ToBangumi(t *testing.T) {
+	mikanItem := &model.MikanItem{
+		ID:            3774,
+		OfficialTitle: "弹珠汽水瓶里的千岁同学",
+		Season:        1,
+		PosterLink:    "https://mikanani.me/images/Bangumi/202510/37749647.jpg",
+	}
+	tmdbItem := &model.TmdbItem{
+		ID:         261343,
+		Title:      "千岁同学在弹珠汽水瓶里面",
+		Year:       "2025",
+		Season:     2,
+		PosterLink: "https://image.tmdb.org/t/p/w780/tmdb_poster.jpg",
+	}
+
+	tests := []struct {
+		name       string
+		src        bangumiSources
+		wantTitle  string
+		wantPoster string
+		wantSeason int
+		wantYear   string
+	}{
+		{
+			name: "Mikan与TMDB均有：标题封面优先Mikan，季度年份以TMDB为准",
+			src: bangumiSources{
+				meta:  &model.EpisodeMetadata{Title: "本地标题", Season: 1},
+				mikan: mikanItem,
+				tmdb:  tmdbItem,
+			},
+			wantTitle:  mikanItem.OfficialTitle,
+			wantPoster: mikanItem.PosterLink,
+			wantSeason: tmdbItem.Season,
+			wantYear:   tmdbItem.Year,
+		},
+		{
+			name: "仅TMDB（新番早期Mikan未收录）",
+			src: bangumiSources{
+				meta: &model.EpisodeMetadata{Title: "本地标题", Season: 1},
+				tmdb: tmdbItem,
+			},
+			wantTitle:  tmdbItem.Title,
+			wantPoster: tmdbItem.PosterLink,
+			wantSeason: tmdbItem.Season,
+			wantYear:   tmdbItem.Year,
+		},
+		{
+			name: "仅Mikan（TMDB未收录）",
+			src: bangumiSources{
+				meta:  &model.EpisodeMetadata{Title: "本地标题", Season: 3},
+				mikan: mikanItem,
+			},
+			wantTitle:  mikanItem.OfficialTitle,
+			wantPoster: mikanItem.PosterLink,
+			wantSeason: mikanItem.Season,
+			wantYear:   "",
+		},
+		{
+			name: "外部源均缺失，回退本地解析结果",
+			src: bangumiSources{
+				meta: &model.EpisodeMetadata{Title: "本地标题", Season: 2},
+			},
+			wantTitle:  "本地标题",
+			wantPoster: "",
+			wantSeason: 2,
+			wantYear:   "",
+		},
+		{
+			name: "所有季度均为0时默认第1季",
+			src: bangumiSources{
+				meta: &model.EpisodeMetadata{Title: "本地标题", Season: 0},
+			},
+			wantTitle:  "本地标题",
+			wantPoster: "",
+			wantSeason: 1,
+			wantYear:   "",
+		},
+	}
+
+	const rssLink = "https://mikanani.me/RSS/test"
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.src.toBangumi(rssLink)
+			if got.OfficialTitle != tt.wantTitle {
+				t.Errorf("OfficialTitle = %q, want %q", got.OfficialTitle, tt.wantTitle)
+			}
+			if got.PosterLink != tt.wantPoster {
+				t.Errorf("PosterLink = %q, want %q", got.PosterLink, tt.wantPoster)
+			}
+			if got.Season != tt.wantSeason {
+				t.Errorf("Season = %d, want %d", got.Season, tt.wantSeason)
+			}
+			if got.Year != tt.wantYear {
+				t.Errorf("Year = %q, want %q", got.Year, tt.wantYear)
+			}
+			if got.RSSLink != rssLink {
+				t.Errorf("RSSLink = %q, want %q", got.RSSLink, rssLink)
+			}
+			if len(got.EpisodeMetadata) != 1 || got.EpisodeMetadata[0].Title != tt.src.meta.Title {
+				t.Errorf("EpisodeMetadata = %+v, want [%+v]", got.EpisodeMetadata, *tt.src.meta)
+			}
+		})
+	}
+}
+
+func TestTorrentToBangumi_AllExternalNotFoundFallsBackToMeta(t *testing.T) {
+	// Mikan 与 TMDB 均未登记在 fixtures 中，返回 404，应降级使用本地种子名解析结果
+	torrent := &model.Torrent{
+		Name:     "[ANi] 未收录测试番剧 - 01 [1080P][WEB-DL][CHT][MP4]",
+		Link:     "magnet:?xt=urn:btih:BOTH404",
+		Homepage: "https://mikanani.me/Home/Episode/0000000000000000000000000000000000000404",
+	}
+
+	b, err := TorrentToBangumi(context.Background(), torrent, "https://mikanani.me/RSS/test")
+	if err != nil {
+		t.Fatalf("TorrentToBangumi() error = %v, want nil", err)
+	}
+	if b == nil {
+		t.Fatal("TorrentToBangumi() = nil, want non-nil")
+	}
+	if b.MikanItem != nil || b.TmdbItem != nil {
+		t.Errorf("expected nil MikanItem and TmdbItem, got mikan=%+v, tmdb=%+v", b.MikanItem, b.TmdbItem)
+	}
+	if b.OfficialTitle != "未收录测试番剧" {
+		t.Errorf("OfficialTitle = %q, want %q", b.OfficialTitle, "未收录测试番剧")
+	}
+	if b.Season != 1 {
+		t.Errorf("Season = %d, want 1", b.Season)
+	}
+}
+
+func TestTorrentToBangumi_CanceledAborts(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	torrent := &model.Torrent{
+		Name:     "[ANi] 败犬女主太多了！ - 02 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
+		Link:     "magnet:?xt=urn:btih:CANCELED",
+		Homepage: "https://mikanani.me/Home/Episode/7c8c41e409922d9f2c34a726c92e77daf05558ff",
+	}
+
+	b, err := TorrentToBangumi(ctx, torrent, "https://mikanani.me/RSS/test")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("TorrentToBangumi() error = %v, want context.Canceled", err)
+	}
+	if b != nil {
+		t.Errorf("TorrentToBangumi() = %+v, want nil on abort", b)
+	}
+}

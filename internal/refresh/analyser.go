@@ -1,8 +1,10 @@
 package refresh
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -12,64 +14,84 @@ import (
 	"goto-bangumi/internal/parser"
 )
 
-func OfficialTitleParse(ctx context.Context, torrent *model.Torrent) (*model.Bangumi, error) {
-	bangumi := model.NewBangumi()
-	if torrent.Homepage != "" {
-		// 对于有 homepage 的, 默认进行一遍解析, 用以得到更准确的标题
-		// 就算是 mikan 的, 也不一定有 homepage
-		mikanParse := parser.NewMikanParser()
-		mikanInfo, err := mikanParse.Parse(ctx, torrent.Homepage)
-		// 这里要看看是网络问题还是解析问题, 不过感觉有 homepage ，那就一定是网络问题
-		// 不过也可能是 mikan 还没有收录
-		if err == nil {
-			bangumi.OfficialTitle = mikanInfo.OfficialTitle
-			bangumi.PosterLink = mikanInfo.PosterLink
-			bangumi.MikanItem = mikanInfo
-			bangumi.Season = mikanInfo.Season
-		} else {
-			// 暂时性错误/取消直接返回, 不做后面的解析, 下轮再试; 未收录(ErrNotFound)或页面解析失败则降级到 TMDB
-			if abortAnalyse(err) {
-				return nil, err
-			}
-			slog.Debug("[OfficialTitleParse] mikan 解析失败，降级到 TMDB", "种子名称", torrent.Name, "error", err)
-		}
-	}
-	if bangumi.Parse == "bangumi" {
-		// Bangumi 解析, 没有做
-	} else {
-		tmdbParse := parser.NewTMDBParse()
-		var title string
-		if bangumi.OfficialTitle != "" {
-			// 优先使用 mikan 解析到的标题
-			title = bangumi.OfficialTitle
-		} else {
-			// 否则使用种子标题
-			title = parser.ParseTitle(torrent.Name).Title
-		}
+// bangumiSources 聚合各数据源的原始解析结果，各自独立可为 nil，最后统一按权威规则归并。
+type bangumiSources struct {
+	meta  *model.EpisodeMetadata // 本地种子标题解析（必有，用于集数信息与最终兜底）
+	mikan *model.MikanItem       // Mikan 解析结果（种子与链接一一对应，更准，但新番早期可能尚未收录）
+	tmdb  *model.TmdbItem        // TMDB 解析结果（季度/年份更规范且早期通常已建档）
+}
 
-		tmdbInfo, err := tmdbParse.TMDBParse(ctx, title, "zh")
-		// 暂时性错误下轮重试; TMDB API key 无效(ErrConfig)要暴露给用户, 不能静默降级
-		if err != nil && abortAnalyse(err) {
-			return nil, err
-		}
-		// 当 tmdb 也没有找到信息的时候，如果 mikan 也没有找到， 报错
-		if err != nil {
-			if bangumi.OfficialTitle == "" {
-				return nil, err
-			}
-			return bangumi, err
-		}
-		// 只有在没有解析到标题的情况下才使用 tmdb 的结果
-		if bangumi.OfficialTitle == "" {
-			bangumi.OfficialTitle = tmdbInfo.Title
-			bangumi.PosterLink = tmdbInfo.PosterLink
-		}
-		// 总是以 tmdb 的季度为准
-		bangumi.Season = tmdbInfo.Season
-		bangumi.Year = tmdbInfo.Year
-		bangumi.TmdbItem = tmdbInfo
+// fetchMikan 解析种子关联的 Mikan 页面；无 homepage 或未收录/解析失败时降级返回 (nil, nil)，
+// 遇到暂时性错误/配置错误/ctx 取消时返回错误中止本次解析。
+func fetchMikan(ctx context.Context, torrent *model.Torrent) (*model.MikanItem, error) {
+	if torrent.Homepage == "" {
+		// 就算是 mikan 的种子, 也不一定有 homepage
+		return nil, nil
 	}
-	return bangumi, nil
+	// 对于有 homepage 的, 默认进行一遍解析, 链接一一对应能拿到更准确的官方标题并辅助后续 TMDB 查询
+	mikanInfo, err := parser.NewMikanParser().Parse(ctx, torrent.Homepage)
+	if err != nil {
+		// 暂时性错误/取消直接返回, 不做后面的解析, 下轮再试; 未收录(ErrNotFound)或页面解析失败则降级继续
+		if abortAnalyse(err) {
+			return nil, fmt.Errorf("mikan 解析: %w", err)
+		}
+		slog.Debug("[fetchMikan] mikan 解析失败，降级继续", "种子名称", torrent.Name, "error", err)
+		return nil, nil
+	}
+	return mikanInfo, nil
+}
+
+// fetchTMDB 通过标题查询 TMDB 元数据；未找到或解析失败时降级返回 (nil, nil)，
+// 遇到暂时性错误/配置错误(如 API key 无效)/ctx 取消时返回错误中止本次解析。
+func fetchTMDB(ctx context.Context, title, torrentName string) (*model.TmdbItem, error) {
+	tmdbInfo, err := parser.NewTMDBParse().TMDBParse(ctx, title, "zh")
+	if err != nil {
+		// 暂时性错误下轮重试; TMDB API key 无效(ErrConfig)要暴露给用户, 不能静默降级
+		if abortAnalyse(err) {
+			return nil, fmt.Errorf("tmdb 解析: %w", err)
+		}
+		slog.Debug("[fetchTMDB] TMDB 解析失败，降级继续", "种子名称", torrentName, "查询标题", title, "error", err)
+		return nil, nil
+	}
+	return tmdbInfo, nil
+}
+
+// toBangumi 按各数据源的权威优先级归并生成最终 Bangumi：
+//   - OfficialTitle / PosterLink：Mikan（链接精确对应） > TMDB > 本地解析
+//   - Season / Year：始终以 TMDB 为准，缺失时依次回退 Mikan > 本地解析 > 默认 1
+func (s bangumiSources) toBangumi(rssLink string) *model.Bangumi {
+	var mikanTitle, mikanPoster string
+	var mikanSeason int
+	if s.mikan != nil {
+		mikanTitle = s.mikan.OfficialTitle
+		mikanPoster = s.mikan.PosterLink
+		mikanSeason = s.mikan.Season
+	}
+
+	var tmdbTitle, tmdbPoster, tmdbYear string
+	var tmdbSeason int
+	if s.tmdb != nil {
+		tmdbTitle = s.tmdb.Title
+		tmdbPoster = s.tmdb.PosterLink
+		tmdbYear = s.tmdb.Year
+		tmdbSeason = s.tmdb.Season
+	}
+
+	bangumi := model.NewBangumi()
+	// 只有在 Mikan 没有解析到标题的情况下才使用 TMDB 的标题与封面，最终兜底本地解析标题
+	bangumi.OfficialTitle = cmp.Or(mikanTitle, tmdbTitle, s.meta.Title)
+	bangumi.PosterLink = cmp.Or(mikanPoster, tmdbPoster)
+	// 总是以 TMDB 的季度为准，缺失时回退到 Mikan / 本地解析 / 默认季度 1
+	bangumi.Season = cmp.Or(tmdbSeason, mikanSeason, s.meta.Season, 1)
+	bangumi.Year = tmdbYear
+
+	bangumi.MikanItem = s.mikan
+	bangumi.TmdbItem = s.tmdb
+	bangumi.IncludeFilter = strings.Join(parser.ParserConfig.Include, ",")
+	bangumi.ExcludeFilter = strings.Join(parser.ParserConfig.Filter, ",")
+	bangumi.RSSLink = rssLink
+	bangumi.EpisodeMetadata = append(bangumi.EpisodeMetadata, *s.meta)
+	return bangumi
 }
 
 // FilterTorrent 通过bangumi信息判断torrent是否符合要求
@@ -116,33 +138,34 @@ func abortAnalyse(err error) bool {
 		errors.Is(err, context.DeadlineExceeded)
 }
 
-// TorrentToBangumi 从 torrent 解析出 bangumi 信息,只会返回 abortAnalyse 判定为需要中止的错误
+// TorrentToBangumi 从 torrent 解析出 bangumi 信息，只会返回 abortAnalyse 判定为需要中止的错误；
+// 外部数据源（Mikan / TMDB）未收录或页面解析失败时会在各自 fetch 阶段降级，最终至少以本地解析结果兜底。
 func TorrentToBangumi(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error) {
-	bangumi, err := OfficialTitleParse(ctx, torrent)
-	metaInfo := parser.ParseTitle(torrent.Name)
-	// 为空在两种可能
-	// 1. torrent 的名字不太对, 当torrent 名字不对而没法解析的时候, 要显示bangumi
-	// 2. 网络的问题 , 这会导致永远无法出来这个番剧,这是不对的
-	// TODO: 后面会有一些合并， 现在先放着
-	// bangumi, err = OfficialTitleParse(torrent)
-	// 对于暂时性错误/配置错误/取消, 不添加
-	if err != nil && abortAnalyse(err) {
-		return nil, err
-	}
-	// 解析错误主要是 tmdb 没有找到对应的番剧
-	// mikan 能解析成功的话,这里不会是 nil
-	// 对于解析错误, 以 metaInfo 构造 bangumi
-	if bangumi == nil {
-		bangumi = model.NewBangumi()
-		bangumi.OfficialTitle = metaInfo.Title
-		bangumi.Season = metaInfo.Season
+	src := bangumiSources{
+		meta: parser.ParseTitle(torrent.Name),
 	}
 
-	bangumi.IncludeFilter = strings.Join(parser.ParserConfig.Include, ",")
-	bangumi.ExcludeFilter = strings.Join(parser.ParserConfig.Filter, ",")
-	bangumi.RSSLink = rssLink
-	bangumi.EpisodeMetadata = append(bangumi.EpisodeMetadata, *metaInfo)
-	return bangumi, nil
+	// 1. 先查 Mikan：种子与链接一一对应，更准确；新番早期未收录时降级为 nil
+	mikan, err := fetchMikan(ctx, torrent)
+	if err != nil {
+		return nil, err
+	}
+	src.mikan = mikan
+
+	// 2. 再查 TMDB（TODO: 后续可在此按配置扩展 Bangumi.tv 解析）：
+	// 优先使用 Mikan 解析到的标题提高命中率，否则回退使用种子本地解析标题
+	queryTitle := src.meta.Title
+	if src.mikan != nil && src.mikan.OfficialTitle != "" {
+		queryTitle = src.mikan.OfficialTitle
+	}
+	tmdb, err := fetchTMDB(ctx, queryTitle, torrent.Name)
+	if err != nil {
+		return nil, err
+	}
+	src.tmdb = tmdb
+
+	// 3. 按各数据源权威优先级归并；若外部源均未命中，则自动以 src.meta 兜底构造 bangumi
+	return src.toBangumi(rssLink), nil
 }
 
 func (r *Refresher) createBangumi(ctx context.Context, torrent *model.Torrent, rssItem *model.RSSItem) {

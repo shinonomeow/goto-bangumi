@@ -9,7 +9,9 @@ import (
 	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/network"
 	"goto-bangumi/internal/parser"
+	"goto-bangumi/internal/rss"
 	"goto-bangumi/internal/taskrunner"
 )
 
@@ -29,7 +31,7 @@ func TestFindNewBangumi_NormalFlow(t *testing.T) {
 		Name: "我的番组",
 		Link: rssURL,
 	}
-	r := New(db, nil)
+	r := New(db, nil, rss.NewClient(network.Default()))
 	r.FindNewBangumi(context.Background(), rssItem)
 
 	// 等待 goroutine 完成
@@ -90,7 +92,7 @@ func TestGetTorrents(t *testing.T) {
 	defer db.Close()
 
 	rssURL := "https://mikanani.me/RSS/MyBangumi?token=test"
-	r := New(db, nil)
+	r := New(db, nil, rss.NewClient(network.Default()))
 	torrents := r.getTorrents(context.Background(), rssURL)
 
 	// 验证返回的种子数量
@@ -126,7 +128,7 @@ func TestGetTorrents_WithExisting(t *testing.T) {
 
 	ctx := context.Background()
 
-	r := New(db, nil)
+	r := New(db, nil, rss.NewClient(network.Default()))
 	// 第一次获取
 	firstTorrents := r.getTorrents(ctx, rssURL)
 	if len(firstTorrents) == 0 {
@@ -176,7 +178,7 @@ func TestRefreshRSS(t *testing.T) {
 	p := parser.New(nil, &conf.RssParserConfig{
 		Filter: []string{"合集"},
 	})
-	r := New(db, p)
+	r := New(db, p, rss.NewClient(network.Default()))
 
 	// 3. 调用 FindNewBangumi 发现新番并创建 Bangumi + EpisodeMetadata
 	r.FindNewBangumi(ctx, rssItem)
@@ -249,7 +251,7 @@ func TestFindNewBangumi_FilterDirection(t *testing.T) {
 		}
 		defer db.Close()
 
-		r := New(db, nil)
+		r := New(db, nil, rss.NewClient(network.Default()))
 		r.FindNewBangumi(ctx, &model.RSSItem{
 			Name:          "败犬女主太多了！",
 			Link:          rssURL,
@@ -274,7 +276,7 @@ func TestFindNewBangumi_FilterDirection(t *testing.T) {
 		}
 		defer db.Close()
 
-		r := New(db, nil)
+		r := New(db, nil, rss.NewClient(network.Default()))
 		r.FindNewBangumi(ctx, &model.RSSItem{
 			Name:          "败犬女主太多了！",
 			Link:          rssURL,

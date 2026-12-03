@@ -21,6 +21,7 @@ import (
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
 	"goto-bangumi/internal/poster"
+	"goto-bangumi/internal/rss"
 )
 
 // fakeProgram 用于 API 层单测，模拟后台程序状态、重载、刷新与下载器操作。
@@ -245,7 +246,7 @@ func newAPITestEnv(t *testing.T, extraOpts ...Option) *apiTestEnv {
 			env.lastNotify = cfg
 			return env.notifyErr
 		}),
-		WithRSSGetter(env.rssGetter),
+		WithRSSClient(rss.NewClient(env.rssGetter)),
 		WithShutdown(func() { env.shutdownHit.Store(true) }),
 		WithVersion("1.2.3-test"),
 	}

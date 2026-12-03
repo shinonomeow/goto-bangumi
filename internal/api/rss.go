@@ -8,7 +8,6 @@ import (
 
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
-	"goto-bangumi/internal/rss"
 )
 
 type rssDTO struct {
@@ -89,8 +88,8 @@ func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
 
 	name := strings.TrimSpace(body.Name)
 	if name == "" {
-		if title, err := rss.GetTitle(r.Context(), s.getRSSGetter(), link); err == nil && strings.TrimSpace(title) != "" {
-			name = strings.TrimSpace(title)
+		if feed, err := s.rssClient.Fetch(r.Context(), link); err == nil && feed.Title != "" {
+			name = feed.Title
 		} else {
 			name = link
 		}
@@ -313,22 +312,22 @@ func (s *Server) handleGetRSSTorrents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	torrents, err := rss.GetTorrents(r.Context(), s.getRSSGetter(), item.Link)
+	feed, err := s.rssClient.Fetch(r.Context(), item.Link)
 	if err != nil {
 		slog.Error("[api] 获取 RSS 种子列表失败", "id", id, "url", item.Link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to fetch RSS torrents", "获取 RSS 种子列表失败")
 		return
 	}
 
-	res := make([]rssTorrentDTO, 0, len(torrents))
-	for i, t := range torrents {
+	res := make([]rssTorrentDTO, 0, len(feed.Items))
+	for i, it := range feed.Items {
 		dto := rssTorrentDTO{
 			ID:       i + 1,
-			Name:     t.Name,
-			URL:      t.Link,
-			Homepage: t.Homepage,
+			Name:     it.Title,
+			URL:      it.TorrentURL,
+			Homepage: it.Homepage,
 		}
-		if existing, err := s.db.Torrent.GetByURL(r.Context(), t.Link); err == nil && existing != nil {
+		if existing, err := s.db.Torrent.GetByURL(r.Context(), it.TorrentURL); err == nil && existing != nil {
 			dto.Downloaded = existing.Downloaded != model.DownloadNone
 			dto.Renamed = existing.Renamed
 		}

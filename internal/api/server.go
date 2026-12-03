@@ -92,9 +92,13 @@ func WithTestNotifier(fn func(ctx context.Context, cfg *conf.NotificationConfig)
 	}
 }
 
-// WithRSSGetter 注入 RSS 拉取客户端（默认动态使用 network.Default()）。
-func WithRSSGetter(getter rss.Getter) Option {
-	return func(s *Server) { s.rssGetter = getter }
+// WithRSSClient 注入 RSS 客户端（默认动态委托给 network.Default()，以跟随代理热重载）。
+func WithRSSClient(client *rss.Client) Option {
+	return func(s *Server) {
+		if client != nil {
+			s.rssClient = client
+		}
+	}
 }
 
 // WithTorrentAnalyser 注入种子元信息解析回调（默认使用 parser.TorrentToBangumi）。
@@ -135,9 +139,16 @@ type Server struct {
 	clearLog     func() error
 	testNotify     func(ctx context.Context, cfg *conf.NotificationConfig) error
 	analyseTorrent func(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error)
-	rssGetter      rss.Getter
+	rssClient      *rss.Client
 	shutdown       func()
 	version        string
+}
+
+// defaultNetworkGetter 将每次请求动态委托给 network.Default()，使常驻 Server 自动感知热重载后的代理配置。
+type defaultNetworkGetter struct{}
+
+func (defaultNetworkGetter) Get(ctx context.Context, url string) ([]byte, error) {
+	return network.Default().Get(ctx, url)
 }
 
 // NewServer 创建 HTTP 服务器并注册业务 API 与前端静态资源路由。
@@ -158,6 +169,7 @@ func NewServer(port int, webuiFS fs.FS, opts ...Option) *Server {
 		clearLog:       logger.ClearLog,
 		testNotify:     notification.SendTest,
 		analyseTorrent: parser.TorrentToBangumi,
+		rssClient:      rss.NewClient(defaultNetworkGetter{}),
 		version:        defaultVersion,
 		httpServer: &http.Server{
 			Addr:              fmt.Sprintf(":%d", port),
@@ -173,13 +185,6 @@ func NewServer(port int, webuiFS fs.FS, opts ...Option) *Server {
 
 	s.registerRoutes(webuiFS)
 	return s
-}
-
-func (s *Server) getRSSGetter() rss.Getter {
-	if s.rssGetter != nil {
-		return s.rssGetter
-	}
-	return network.Default()
 }
 
 func (s *Server) registerRoutes(webuiFS fs.FS) {

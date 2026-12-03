@@ -58,6 +58,14 @@ func dtoToBangumi(dto bangumiDTO, epsCollect bool) *model.Bangumi {
 	return b
 }
 
+func rssItemToTorrent(item rss.Item) *model.Torrent {
+	return &model.Torrent{
+		Name:     item.Title,
+		Link:     item.TorrentURL,
+		Homepage: item.Homepage,
+	}
+}
+
 // handleAnalysisRSS 解析单个非聚合 RSS，返回预览用的番剧规则。
 func (s *Server) handleAnalysisRSS(w http.ResponseWriter, r *http.Request) {
 	var body rssDTO
@@ -71,18 +79,18 @@ func (s *Server) handleAnalysisRSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	torrents, err := rss.GetTorrents(r.Context(), s.getRSSGetter(), link)
+	feed, err := s.rssClient.Fetch(r.Context(), link)
 	if err != nil {
 		slog.Error("[api] 解析 RSS 获取种子失败", "url", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to fetch RSS feed", "拉取 RSS 失败")
 		return
 	}
-	if len(torrents) == 0 {
+	if len(feed.Items) == 0 {
 		writeError(w, http.StatusNotAcceptable, "No torrents found in RSS", "RSS 中未找到任何种子")
 		return
 	}
 
-	b, err := s.analyseTorrent(r.Context(), torrents[0], link)
+	b, err := s.analyseTorrent(r.Context(), rssItemToTorrent(feed.Items[0]), link)
 	if err != nil {
 		slog.Error("[api] 解析番剧元数据失败", "url", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to analyse RSS bangumi", "解析番剧信息失败")
@@ -117,11 +125,15 @@ func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	torrents, err := rss.GetTorrents(r.Context(), s.getRSSGetter(), b.RSSLink)
+	feed, err := s.rssClient.Fetch(r.Context(), b.RSSLink)
 	if err != nil {
 		slog.Error("[api] 收集旧番获取种子失败", "url", b.RSSLink, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to fetch RSS torrents", "获取 RSS 种子失败")
 		return
+	}
+	torrents := make([]*model.Torrent, 0, len(feed.Items))
+	for _, it := range feed.Items {
+		torrents = append(torrents, rssItemToTorrent(it))
 	}
 	newTorrents, err := s.db.Torrent.CheckNew(r.Context(), torrents)
 	if err != nil {
@@ -289,21 +301,21 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 
 	// 若番剧配置了 RSS 链接，顺带拉取一次 RSS 补充尚未入库的同番剧种子
 	if b.RSSLink != "" {
-		if rssTorrents, err := rss.GetTorrents(r.Context(), s.getRSSGetter(), b.RSSLink); err == nil {
-			for _, t := range rssTorrents {
-				if _, ok := seen[t.Link]; ok {
+		if feed, err := s.rssClient.Fetch(r.Context(), b.RSSLink); err == nil {
+			for _, it := range feed.Items {
+				if _, ok := seen[it.TorrentURL]; ok {
 					continue
 				}
-				if !matchesBangumiName(t.Name, b) {
+				if !matchesBangumiName(it.Title, b) {
 					continue
 				}
-				seen[t.Link] = struct{}{}
+				seen[it.TorrentURL] = struct{}{}
 				dto := rssTorrentDTO{
-					Name:     t.Name,
-					URL:      t.Link,
-					Homepage: t.Homepage,
+					Name:     it.Title,
+					URL:      it.TorrentURL,
+					Homepage: it.Homepage,
 				}
-				if dbTorrent, err := s.db.Torrent.GetByURL(r.Context(), t.Link); err == nil && dbTorrent != nil {
+				if dbTorrent, err := s.db.Torrent.GetByURL(r.Context(), it.TorrentURL); err == nil && dbTorrent != nil {
 					dto.Downloaded = dbTorrent.Downloaded != model.DownloadNone
 					dto.Renamed = dbTorrent.Renamed
 				}

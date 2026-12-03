@@ -24,7 +24,7 @@
 
 ## 模块说明
 
-- **RSS 解析 `internal/rss`**：解析 RSS XML，将条目转换为种子列表。
+- **RSS 解析 `internal/rss`**：纯标准库叶子包，通过显式注入的 `Getter` 拉取并解析 RSS 2.0 XML，产出规范化的 `Feed` 与 `Item`（不耦合数据库模型）。
 - **标题与元数据解析 `internal/parser`**：
   - 标题基础解析复用上游 `github.com/shinonomeow/AniTitleParser`（固定补丁目录 `./config/patches`）。
   - 提供零正则 Mikan 解析、TMDB 查询、本地路径解析，以及种子到番剧的多源聚合解析（`TorrentToBangumi`）与正则过滤（`FilterTorrent`）。

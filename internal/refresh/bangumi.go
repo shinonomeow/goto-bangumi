@@ -8,7 +8,6 @@ import (
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
-	"goto-bangumi/internal/network"
 	"goto-bangumi/internal/parser"
 	"goto-bangumi/internal/rss"
 	"goto-bangumi/internal/taskrunner"
@@ -18,17 +17,19 @@ import (
 // -> 如果有 调用 filter, 反回符合条件的种子
 // -> 如果没有, 先过一下基础 filter, 然后调用 解析
 
-// Refresher 封装了刷新操作所需的数据库与解析器依赖
+// Refresher 封装了刷新操作所需的数据库、解析器与 RSS 客户端依赖
 type Refresher struct {
 	db     *database.DB
 	parser *parser.Parser
+	rss    *rss.Client
 }
 
-// New 创建 Refresher 实例；p 为 nil 时默认使用 parser.Default()
-func New(db *database.DB, p *parser.Parser) *Refresher {
+// New 创建 Refresher 实例；p 为 nil 时默认使用 parser.Default()，rssClient 由调用方显式注入
+func New(db *database.DB, p *parser.Parser, rssClient *rss.Client) *Refresher {
 	return &Refresher{
 		db:     db,
 		parser: p,
+		rss:    rssClient,
 	}
 }
 
@@ -39,13 +40,25 @@ func (r *Refresher) bangumiParser() *parser.Parser {
 	return parser.Default()
 }
 
+func rssItemsToTorrents(items []rss.Item) []*model.Torrent {
+	torrents := make([]*model.Torrent, 0, len(items))
+	for _, item := range items {
+		torrents = append(torrents, &model.Torrent{
+			Name:     item.Title,
+			Link:     item.TorrentURL,
+			Homepage: item.Homepage,
+		})
+	}
+	return torrents
+}
+
 func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torrent {
-	client := network.Default()
-	torrents, err := rss.GetTorrents(ctx, client, url)
+	feed, err := r.rss.Fetch(ctx, url)
 	if err != nil {
 		slog.Error("[getTorrents]从 RSS 获取种子列表失败", "URL", url, "error", err)
 		return nil
 	}
+	torrents := rssItemsToTorrents(feed.Items)
 	slog.Debug("[getTorrents]从 RSS 获取种子列表", "URL", url, "数量", len(torrents))
 	newTorrents, err := r.db.Torrent.CheckNew(ctx, torrents)
 	if err != nil {
@@ -58,16 +71,16 @@ func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torren
 // FindNewBangumi 从 rss 里面看看没有没新的番剧
 func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) {
 	slog.Info("[FindNewBangumi]检查 RSS 是否有新的番剧", "RSS 名称", rssItem.Name)
-	netClient := network.Default()
-	torrents, err := rss.GetTorrents(ctx, netClient, rssItem.Link)
+	feed, err := r.rss.Fetch(ctx, rssItem.Link)
 	if err != nil {
 		slog.Error("[FindNewBangumi]从 RSS 获取种子列表失败", "RSS 名称", rssItem.Name, "error", err)
 		return
 	}
+	torrents := rssItemsToTorrents(feed.Items)
 	for _, t := range torrents {
 		// 突然想起来, possess title 后,名字会和 torrent 里面的差很多,这时就会导致不停的创建
 		// 这就是之前 AB 会导致不停的创建的原因, 新在已经解决了
-		// 解决方案是对 torrent name 在 get 的时候就处理名字
+		// 解决方案是在解析 RSS 条目时就对标题做规范化处理
 		_, err := r.db.Bangumi.GetByParseTitle(ctx, t.Name)
 		// 没有找到, 说明是新的番剧
 		// 先过一下基础 filter

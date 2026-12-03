@@ -20,6 +20,7 @@ import (
 	"goto-bangumi/internal/parser"
 	"goto-bangumi/internal/refresh"
 	"goto-bangumi/internal/rename"
+	"goto-bangumi/internal/rss"
 	"goto-bangumi/internal/scheduler"
 	"goto-bangumi/internal/task"
 	"goto-bangumi/internal/taskrunner"
@@ -471,8 +472,9 @@ func (p *Program) buildRuntime(cfg *conf.Config) (*runtime, error) {
 	}
 
 	// 创建 taskrunner 并注册各阶段处理器
+	rssClient := rss.NewClient(netClient)
 	renamer := rename.New(p.db, downloader)
-	refresher := refresh.New(p.db, bangumiParser)
+	refresher := refresh.New(p.db, bangumiParser, rssClient)
 	runner := taskrunner.New(8, 4)
 	runner.Register(taskrunner.PhaseAdding, handlers.NewAddHandler(p.db, downloader))                   // 添加到下载器（持有下载槽位）
 	runner.RegisterBatch(taskrunner.PhaseDownloading, handlers.NewDownloadingHandler(p.db, downloader)) // 批量检查入列与下载进度

@@ -148,10 +148,6 @@ func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
 		}
 		t.BangumiID = b.ID
 		t.Bangumi = b
-		if err := s.db.Torrent.Create(r.Context(), t); err != nil {
-			slog.Warn("[api] 保存种子失败", "link", t.Link, "error", err)
-			continue
-		}
 		if err := s.program.SubmitDownload(r.Context(), t, b); err != nil {
 			slog.Error("[api] 提交收集下载任务失败", "link", t.Link, "error", err)
 			writeError(w, http.StatusNotAcceptable, "Failed to submit download task", "提交下载任务失败")
@@ -294,8 +290,10 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 			Name:       t.Name,
 			URL:        t.Link,
 			Homepage:   t.Homepage,
-			Downloaded: t.Downloaded != model.DownloadNone,
-			Renamed:    t.Renamed,
+			Downloaded: t.IsDownloaded(),
+			Renamed:    t.IsRenamed(),
+			Status:     t.Status,
+			ErrorMsg:   t.ErrorMsg,
 		})
 	}
 
@@ -316,8 +314,10 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 					Homepage: it.Homepage,
 				}
 				if dbTorrent, err := s.db.Torrent.GetByURL(r.Context(), it.TorrentURL); err == nil && dbTorrent != nil {
-					dto.Downloaded = dbTorrent.Downloaded != model.DownloadNone
-					dto.Renamed = dbTorrent.Renamed
+					dto.Downloaded = dbTorrent.IsDownloaded()
+					dto.Renamed = dbTorrent.IsRenamed()
+					dto.Status = dbTorrent.Status
+					dto.ErrorMsg = dbTorrent.ErrorMsg
 				}
 				res = append(res, dto)
 			}
@@ -368,17 +368,12 @@ func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	torrent := &model.Torrent{
-		Link:       link,
-		Name:       body.Name,
-		Homepage:   body.Homepage,
-		BangumiID:  b.ID,
-		Bangumi:    b,
-		Downloaded: model.DownloadNone,
-	}
-	if err := s.db.Torrent.Create(r.Context(), torrent); err != nil {
-		slog.Error("[api] 创建手动下载种子记录失败", "link", link, "error", err)
-		writeError(w, http.StatusNotAcceptable, "Failed to save torrent", "保存种子记录失败")
-		return
+		Link:      link,
+		Name:      body.Name,
+		Homepage:  body.Homepage,
+		BangumiID: b.ID,
+		Bangumi:   b,
+		Status:    model.TorrentPending,
 	}
 	if err := s.program.SubmitDownload(r.Context(), torrent, b); err != nil {
 		slog.Error("[api] 提交手动下载任务失败", "link", link, "error", err)
@@ -388,7 +383,26 @@ func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, "Download task submitted.", "已提交下载任务。")
 }
 
-// handleDeleteTorrent 删除种子记录（如已推送至下载器则一并从下载器删除）。
+// handleRetryTorrent 按失败阶段精准重试指定种子。
+func (s *Server) handleRetryTorrent(w http.ResponseWriter, r *http.Request) {
+	if s.program == nil {
+		writeError(w, http.StatusInternalServerError, "Service not available", "后台服务未初始化")
+		return
+	}
+	link := strings.TrimSpace(r.URL.Query().Get("url"))
+	if link == "" {
+		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
+		return
+	}
+	if err := s.program.RetryTorrent(r.Context(), link); err != nil {
+		slog.Error("[api] 重试种子任务失败", "link", link, "error", err)
+		writeError(w, http.StatusNotAcceptable, "Failed to retry torrent", "重试种子任务失败")
+		return
+	}
+	writeSuccess(w, "Torrent retry submitted.", "已重新提交失败种子。")
+}
+
+// handleDeleteTorrent 取消在途任务并删除种子记录（如已推送至下载器则一并从下载器删除）。
 func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 	if s.db == nil {
 		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
@@ -409,6 +423,9 @@ func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
 		return
 	}
+	if s.program != nil {
+		s.program.CancelTorrent(r.Context(), link)
+	}
 	if existing.DownloadUID != "" && s.program != nil {
 		if err := s.program.DeleteDownloads(r.Context(), []string{existing.DownloadUID}); err != nil {
 			slog.Warn("[api] 从下载器删除种子失败，仍继续删除数据库记录", "duid", existing.DownloadUID, "error", err)
@@ -422,7 +439,7 @@ func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, "Torrent deleted.", "种子已删除。")
 }
 
-// handleDisableTorrent 禁用指定种子（将其标记为已下载且已重命名，跳过后续自动下载）。
+// handleDisableTorrent 取消在途任务并将指定种子标记为 disabled，跳过后续自动下载。
 func (s *Server) handleDisableTorrent(w http.ResponseWriter, r *http.Request) {
 	if s.db == nil {
 		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
@@ -438,6 +455,10 @@ func (s *Server) handleDisableTorrent(w http.ResponseWriter, r *http.Request) {
 	if link == "" {
 		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
 		return
+	}
+
+	if s.program != nil {
+		s.program.CancelTorrent(r.Context(), link)
 	}
 
 	t, err := s.db.Torrent.GetByURL(r.Context(), link)
@@ -456,8 +477,9 @@ func (s *Server) handleDisableTorrent(w http.ResponseWriter, r *http.Request) {
 		t.Name = name
 	}
 	t.BangumiID = bangumiID
-	t.Downloaded = model.DownloadDone
-	t.Renamed = true
+	t.Status = model.TorrentDisabled
+	t.FailedStage = ""
+	t.ErrorMsg = ""
 
 	if err := s.db.Torrent.Update(r.Context(), t); err != nil {
 		slog.Error("[api] 禁用种子失败", "link", link, "error", err)

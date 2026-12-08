@@ -61,6 +61,16 @@ func NewDB(dsn *string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if sqlDB, err := gormDB.DB(); err == nil {
+		if path == ":memory:" {
+			// SQLite 内存库按连接隔离，必须限制单连接以避免多协程访问到空白内存库
+			sqlDB.SetMaxOpenConns(1)
+		} else {
+			// 文件库启用 WAL 与忙等待，避免流水线多阶段并发读写触发 SQLITE_BUSY
+			gormDB.Exec("PRAGMA busy_timeout = 5000;")
+			gormDB.Exec("PRAGMA journal_mode = WAL;")
+		}
+	}
 	if err := registerErrorCallbacks(gormDB); err != nil {
 		return nil, fmt.Errorf("register gorm callbacks: %w", err)
 	}

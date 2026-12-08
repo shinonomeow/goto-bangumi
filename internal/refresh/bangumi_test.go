@@ -12,8 +12,23 @@ import (
 	"goto-bangumi/internal/network"
 	"goto-bangumi/internal/parser"
 	"goto-bangumi/internal/rss"
-	"goto-bangumi/internal/taskrunner"
 )
+
+type stubEnqueuer struct {
+	db      *database.DB
+	enqueued []*model.Torrent
+}
+
+func (s *stubEnqueuer) Enqueue(ctx context.Context, torrent *model.Torrent) (bool, error) {
+	created, err := s.db.Torrent.CreateIfNotExists(ctx, torrent)
+	if err != nil {
+		return false, err
+	}
+	if created {
+		s.enqueued = append(s.enqueued, torrent)
+	}
+	return created, nil
+}
 
 // TestFindNewBangumi_NormalFlow 测试 FindNewBangumi 的正常流程
 func TestFindNewBangumi_NormalFlow(t *testing.T) {
@@ -135,8 +150,8 @@ func TestGetTorrents_WithExisting(t *testing.T) {
 		t.Fatal("第一次获取种子失败")
 	}
 
-	// 将第一个种子标记为已下载
-	firstTorrents[0].Downloaded = model.DownloadSending
+	// 将第一个种子标记为下载中
+	firstTorrents[0].Status = model.TorrentDownloading
 	db.Torrent.Create(ctx, firstTorrents[0])
 
 	// 第二次获取，应该少一个
@@ -196,24 +211,14 @@ func TestRefreshRSS(t *testing.T) {
 		t.Logf("  番剧: %s, Year: %s, Season: %d, ExcludeFilter: %q", b.OfficialTitle, b.Year, b.Season, b.ExcludeFilter)
 	}
 
-	// 4. 创建 TaskRunner 并调用 RefreshRSS
-	runner := taskrunner.New(4, 5)
-	// 注册一个空的 handler，让 submit 能成功
-	runner.Register(taskrunner.PhaseAdding, func(ctx context.Context, task *taskrunner.Task) taskrunner.PhaseResult {
-		return taskrunner.PhaseResult{}
-	})
-	runCtx, cancelRunner := context.WithCancel(ctx)
-	runner.Start(runCtx)
-	defer func() {
-		cancelRunner()
-		runner.Wait()
-	}()
-
-	r.RefreshRSS(ctx, rssURL, runner)
+	// 4. 调用 RefreshRSS 将过滤后的新种子统一入队
+	enqueuer := &stubEnqueuer{db: db}
+	r.RefreshRSS(ctx, rssURL, enqueuer)
 
 	// 5. 验证结果
-	// 等待一小段时间让 runner 处理
-	time.Sleep(500 * time.Millisecond)
+	if len(enqueuer.enqueued) != 12 {
+		t.Errorf("期望入队 12 个种子，实际 %d 个", len(enqueuer.enqueued))
+	}
 
 	// 检查入库的种子数量（应该是 12，排除了 1 条合集）
 	torrents, err := db.Torrent.List(ctx)

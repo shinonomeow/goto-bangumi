@@ -22,12 +22,14 @@ type rssDTO struct {
 }
 
 type rssTorrentDTO struct {
-	ID         int    `json:"id"`
-	Name       string `json:"name"`
-	URL        string `json:"url"`
-	Homepage   string `json:"homepage"`
-	Downloaded bool   `json:"downloaded"`
-	Renamed    bool   `json:"renamed"`
+	ID         int                 `json:"id"`
+	Name       string              `json:"name"`
+	URL        string              `json:"url"`
+	Homepage   string              `json:"homepage"`
+	Downloaded bool                `json:"downloaded"`
+	Renamed    bool                `json:"renamed"`
+	Status     model.TorrentStatus `json:"status,omitempty"`
+	ErrorMsg   string              `json:"error_msg,omitempty"`
 }
 
 func rssToDTO(item *model.RSSItem) rssDTO {
@@ -328,8 +330,10 @@ func (s *Server) handleGetRSSTorrents(w http.ResponseWriter, r *http.Request) {
 			Homepage: it.Homepage,
 		}
 		if existing, err := s.db.Torrent.GetByURL(r.Context(), it.TorrentURL); err == nil && existing != nil {
-			dto.Downloaded = existing.Downloaded != model.DownloadNone
-			dto.Renamed = existing.Renamed
+			dto.Downloaded = existing.IsDownloaded()
+			dto.Renamed = existing.IsRenamed()
+			dto.Status = existing.Status
+			dto.ErrorMsg = existing.ErrorMsg
 		}
 		res = append(res, dto)
 	}

@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"testing"
+	"time"
 
 	"goto-bangumi/internal/model"
 )
@@ -14,88 +15,44 @@ func TestAddTorrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to create database: %v", err)
 	}
+	defer db.Close()
 
 	// 测试数据来源于 mikanani.me 真实种子数据
 	torrents := []model.Torrent{
 		{
 			Link:        "https://mikanani.me/Download/20250829/1b13cab156276b2d29db032e12ee5548afb3f847.torrent",
 			Name:        "[ANi]  卡片战斗!! 先导者 Divinez 第四季「DELUXE 决胜篇」 - 07 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     false,
+			Status:      model.TorrentPending,
 			DownloadUID: "1b13cab156276b2d29db032e12ee5548afb3f847",
 			Homepage:    "https://mikanani.me/Home/Episode/1b13cab156276b2d29db032e12ee5548afb3f847",
 		},
 		{
 			Link:        "https://mikanani.me/Download/20250829/19f198e968610981f93699397657cf5126cc8cdd.torrent",
 			Name:        "[ANi] The Water Magician /  水属性的魔法师 - 08 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
-			DownloadUID: "19f198e968610981f93699397657cf5126cc8cdd",
+			Status:      model.TorrentPending,
+			DownloadUID: "",
 			Homepage:    "https://mikanani.me/Home/Episode/19f198e968610981f93699397657cf5126cc8cdd",
 		},
 		{
 			Link:        "https://mikanani.me/Download/20250829/a2c46c18f5ad6a7482dd124892017a662794e81f.torrent",
 			Name:        "[ANi] Dan Da Dan S02 /  胆大党 第二季 - 21 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
+			Status:      model.TorrentCompleted,
 			DownloadUID: "a2c46c18f5ad6a7482dd124892017a662794e81f",
 			Homepage:    "https://mikanani.me/Home/Episode/a2c46c18f5ad6a7482dd124892017a662794e81f",
 		},
 		{
 			Link:        "https://mikanani.me/Download/20250828/515e32e6165f4fbfb77d8c4a84bde62422e70661.torrent",
 			Name:        "[ANi] Dr STONE S04 /  Dr.STONE 新石纪 第四季 - 20 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
+			Status:      model.TorrentCompleted,
 			DownloadUID: "515e32e6165f4fbfb77d8c4a84bde62422e70661",
 			Homepage:    "https://mikanani.me/Home/Episode/515e32e6165f4fbfb77d8c4a84bde62422e70661",
 		},
 		{
 			Link:        "https://mikanani.me/Download/20250827/49c1f67d3c239ae061147b978999838483a65181.torrent",
 			Name:        "[ANi] Tate no Yuusha no Nariagari /  盾之勇者成名录 Season 4 - 08 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
+			Status:      model.TorrentCompleted,
 			DownloadUID: "49c1f67d3c239ae061147b978999838483a65181",
 			Homepage:    "https://mikanani.me/Home/Episode/49c1f67d3c239ae061147b978999838483a65181",
-		},
-		{
-			Link:        "https://mikanani.me/Download/20250828/a59275b5fa5ede5124d8fc659225b2e1d3f4df07.torrent",
-			Name:        "[ANi] Captivated by You /  为你著迷 - 02 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
-			DownloadUID: "a59275b5fa5ede5124d8fc659225b2e1d3f4df07",
-			Homepage:    "https://mikanani.me/Home/Episode/a59275b5fa5ede5124d8fc659225b2e1d3f4df07",
-		},
-		{
-			Link:        "https://mikanani.me/Download/20250828/c998cec3cbbba8d10eba2b310bbeb3f21ca58316.torrent",
-			Name:        "[ANi]  阴阳回天 Re：Birth Verse - 09 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
-			DownloadUID: "c998cec3cbbba8d10eba2b310bbeb3f21ca58316",
-			Homepage:    "https://mikanani.me/Home/Episode/c998cec3cbbba8d10eba2b310bbeb3f21ca58316",
-		},
-		{
-			Link:        "https://mikanani.me/Download/20250828/e63306dfe6908739c03a4f318f75118fa5023de9.torrent",
-			Name:        "[ANi] Uchūjin MūMū /  外星人姆姆 - 21 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
-			DownloadUID: "e63306dfe6908739c03a4f318f75118fa5023de9",
-			Homepage:    "https://mikanani.me/Home/Episode/e63306dfe6908739c03a4f318f75118fa5023de9",
-		},
-		{
-			Link:        "https://mikanani.me/Download/20250827/dbe13b6e2c4c8668527b5c9b93aac1ced2becb1c.torrent",
-			Name:        "[ANi] Turkey Time to Strike /  保龄球少女！ - 08 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
-			DownloadUID: "dbe13b6e2c4c8668527b5c9b93aac1ced2becb1c",
-			Homepage:    "https://mikanani.me/Home/Episode/dbe13b6e2c4c8668527b5c9b93aac1ced2becb1c",
-		},
-		{
-			Link:        "https://mikanani.me/Download/20250826/a9247f1bbc55da3150a24d0f9bcffd29e97fefe5.torrent",
-			Name:        "[ANi]  涅库罗诺美子的宇宙恐怖秀 - 03 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-			Downloaded:  1,
-			Renamed:     true,
-			DownloadUID: "a9247f1bbc55da3150a24d0f9bcffd29e97fefe5",
-			Homepage:    "https://mikanani.me/Home/Episode/a9247f1bbc55da3150a24d0f9bcffd29e97fefe5",
 		},
 	}
 
@@ -118,13 +75,12 @@ func TestAddTorrent(t *testing.T) {
 	t.Run("CreateDuplicate", func(t *testing.T) {
 		dup := torrents[0]
 		dup.Name = "This name should NOT overwrite"
-		if err := db.Torrent.Create(ctx, &dup); err != nil {
-			t.Fatalf("Duplicate Torrent.Create should not error, got: %v", err)
+		created, err := db.Torrent.CreateIfNotExists(ctx, &dup)
+		if err != nil {
+			t.Fatalf("Duplicate CreateIfNotExists should not error, got: %v", err)
 		}
-		var count int64
-		db.gorm.Model(&model.Torrent{}).Count(&count)
-		if count != int64(len(torrents)) {
-			t.Fatalf("After duplicate insert: expected %d torrents, got %d", len(torrents), count)
+		if created {
+			t.Fatal("Duplicate CreateIfNotExists should return created=false")
 		}
 	})
 
@@ -133,97 +89,86 @@ func TestAddTorrent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Torrent.GetByURL failed: %v", err)
 		}
-		if got.Name != torrents[0].Name {
-			t.Fatalf("Expected name %q, got %q", torrents[0].Name, got.Name)
+		if got.Name != torrents[0].Name || got.Status != model.TorrentPending {
+			t.Fatalf("got = (%q, %s), want (%q, pending)", got.Name, got.Status, torrents[0].Name)
 		}
 	})
 
-	// AddDUID 同时将 Downloaded 置为 DownloadSending
-	t.Run("AddDUID", func(t *testing.T) {
-		if err := db.Torrent.AddDUID(ctx, torrents[1].Link, testDUID); err != nil {
-			t.Fatalf("Failed to add torrent DUID: %v", err)
-		}
-		got, err := db.Torrent.GetByURL(ctx, torrents[1].Link)
-		if err != nil {
-			t.Fatalf("Torrent.GetByURL failed: %v", err)
-		}
-		if got.DownloadUID != testDUID {
-			t.Fatalf("Expected DownloadUID=%s, got %s", testDUID, got.DownloadUID)
-		}
-		if got.Downloaded != model.DownloadSending {
-			t.Fatalf("Expected Downloaded=%d (DownloadSending), got %d", model.DownloadSending, got.Downloaded)
-		}
-	})
+	t.Run("CASLifecycleTransitions", func(t *testing.T) {
+		pushedAt := time.Now().Truncate(time.Second)
 
-	t.Run("GetByDUID", func(t *testing.T) {
+		// pending -> downloading
+		ok, err := db.Torrent.MarkDownloading(ctx, torrents[1].Link, testDUID, pushedAt)
+		if err != nil || !ok {
+			t.Fatalf("MarkDownloading = (%v, %v), want (true, nil)", ok, err)
+		}
 		got, err := db.Torrent.GetByDownloadUID(ctx, testDUID)
-		if err != nil {
-			t.Fatalf("Torrent.GetByDownloadUID failed: %v", err)
+		if err != nil || got.Status != model.TorrentDownloading || got.PushedAt == nil {
+			t.Fatalf("after MarkDownloading got=%+v err=%v", got, err)
 		}
-		if got.Link != torrents[1].Link {
-			t.Fatalf("Expected link %q, got %q", torrents[1].Link, got.Link)
+
+		// CAS 拒绝非法前驱状态（已为 downloading 再调 MarkDownloading 应返回 false）
+		if ok, err := db.Torrent.MarkDownloading(ctx, torrents[1].Link, "other", pushedAt); err != nil || ok {
+			t.Fatalf("duplicate MarkDownloading = (%v, %v), want (false, nil)", ok, err)
+		}
+
+		// UpdateDownloadUID 修正 Hybrid 主 hash
+		const canonical = "canonicalv2hash"
+		if ok, err := db.Torrent.UpdateDownloadUID(ctx, torrents[1].Link, canonical); err != nil || !ok {
+			t.Fatalf("UpdateDownloadUID = (%v, %v), want (true, nil)", ok, err)
+		}
+
+		// downloading -> downloaded
+		if ok, err := db.Torrent.MarkDownloaded(ctx, torrents[1].Link); err != nil || !ok {
+			t.Fatalf("MarkDownloaded = (%v, %v), want (true, nil)", ok, err)
+		}
+		downloaded, err := db.Torrent.ListByStatusWithBangumi(ctx, model.TorrentDownloaded, 0)
+		if err != nil || len(downloaded) != 1 || downloaded[0].Link != torrents[1].Link {
+			t.Fatalf("ListByStatusWithBangumi(downloaded) = (%+v, %v)", downloaded, err)
+		}
+
+		// downloaded -> failed (stage=renaming) -> ResetStatus back to downloaded -> completed
+		if ok, err := db.Torrent.MarkFailed(ctx, torrents[1].Link, model.TorrentDownloaded, model.StageRenaming, "parse err"); err != nil || !ok {
+			t.Fatalf("MarkFailed = (%v, %v), want (true, nil)", ok, err)
+		}
+		got, _ = db.Torrent.GetByURL(ctx, torrents[1].Link)
+		if got.Status != model.TorrentFailed || got.FailedStage != model.StageRenaming || got.ErrorMsg != "parse err" {
+			t.Fatalf("after MarkFailed got=%+v", got)
+		}
+
+		if ok, err := db.Torrent.ResetStatus(ctx, torrents[1].Link, model.TorrentFailed, model.TorrentDownloaded, false); err != nil || !ok {
+			t.Fatalf("ResetStatus = (%v, %v), want (true, nil)", ok, err)
+		}
+		got, _ = db.Torrent.GetByURL(ctx, torrents[1].Link)
+		if got.Status != model.TorrentDownloaded || got.DownloadUID != canonical || got.ErrorMsg != "" {
+			t.Fatalf("after ResetStatus got=%+v", got)
+		}
+
+		if ok, err := db.Torrent.MarkCompleted(ctx, torrents[1].Link, model.TorrentDownloaded); err != nil || !ok {
+			t.Fatalf("MarkCompleted = (%v, %v), want (true, nil)", ok, err)
+		}
+		got, _ = db.Torrent.GetByURL(ctx, torrents[1].Link)
+		if got.Status != model.TorrentCompleted || !got.IsDownloaded() || !got.IsRenamed() {
+			t.Fatalf("after MarkCompleted got=%+v", got)
 		}
 	})
 
-	// torrents[0].Renamed=false，标记下载完成后 FindUnrenamed 应能找到它
-	t.Run("MarkDownloaded", func(t *testing.T) {
-		if err := db.Torrent.AddDownload(ctx, torrents[0].Link); err != nil {
-			t.Fatalf("Failed to mark torrent as downloaded: %v", err)
-		}
-		got, err := db.Torrent.GetByURL(ctx, torrents[0].Link)
+	t.Run("CountByStatus", func(t *testing.T) {
+		counts, err := db.Torrent.CountByStatus(ctx)
 		if err != nil {
-			t.Fatalf("Torrent.GetByURL failed: %v", err)
+			t.Fatalf("CountByStatus failed: %v", err)
 		}
-		if got.Downloaded != model.DownloadDone {
-			t.Fatalf("Expected Downloaded=%d, got %d", model.DownloadDone, got.Downloaded)
-		}
-	})
-
-	t.Run("FindUnrenamed", func(t *testing.T) {
-		results, err := db.Torrent.FindUnrenamed(ctx)
-		if err != nil {
-			t.Fatalf("Torrent.FindUnrenamed failed: %v", err)
-		}
-		if len(results) != 1 {
-			t.Fatalf("Expected 1 unrenamed torrent, got %d", len(results))
-		}
-		if results[0].Link != torrents[0].Link {
-			t.Fatalf("Expected link %q, got %q", torrents[0].Link, results[0].Link)
-		}
-	})
-
-	t.Run("MarkRenamed", func(t *testing.T) {
-		if err := db.Torrent.MarkRenamed(ctx, torrents[0].Link); err != nil {
-			t.Fatalf("Failed to mark torrent as renamed: %v", err)
-		}
-		got, err := db.Torrent.GetByURL(ctx, torrents[0].Link)
-		if err != nil {
-			t.Fatalf("Torrent.GetByURL failed: %v", err)
-		}
-		if !got.Renamed {
-			t.Fatal("Expected Renamed=true")
-		}
-	})
-
-	t.Run("MarkError", func(t *testing.T) {
-		if err := db.Torrent.AddError(ctx, torrents[2].Link); err != nil {
-			t.Fatalf("Torrent.AddError failed: %v", err)
-		}
-		got, err := db.Torrent.GetByURL(ctx, torrents[2].Link)
-		if err != nil {
-			t.Fatalf("Torrent.GetByURL failed: %v", err)
-		}
-		if got.Downloaded != model.DownloadError {
-			t.Fatalf("Expected Downloaded=%d (DownloadError), got %d", model.DownloadError, got.Downloaded)
+		if counts[model.TorrentPending] != 1 || counts[model.TorrentCompleted] != 4 {
+			t.Fatalf("unexpected counts: %+v", counts)
 		}
 	})
 
 	t.Run("CheckNew", func(t *testing.T) {
 		candidates := []*model.Torrent{
-			{Link: torrents[0].Link},                                         // 已存在
-			{Link: "https://mikanani.me/Download/new/new1.torrent"},           // 新的
-			{Link: torrents[1].Link},                                         // 已存在
-			{Link: "https://mikanani.me/Download/new/new2.torrent"},           // 新的
+			{Link: torrents[0].Link},
+			{Link: "https://mikanani.me/Download/new/new1.torrent"},
+			{Link: torrents[1].Link},
+			{Link: "https://mikanani.me/Download/new/new2.torrent"},
 		}
 		newOnes, err := db.Torrent.CheckNew(ctx, candidates)
 		if err != nil {
@@ -234,33 +179,18 @@ func TestAddTorrent(t *testing.T) {
 		}
 	})
 
-	t.Run("Delete", func(t *testing.T) {
-		if err := db.Torrent.Delete(ctx, torrents[9].Link); err != nil {
-			t.Fatalf("Failed to delete torrent: %v", err)
+	t.Run("DeleteMethods", func(t *testing.T) {
+		if err := db.Torrent.Delete(ctx, torrents[4].Link); err != nil {
+			t.Fatalf("Delete failed: %v", err)
 		}
-		_, err := db.Torrent.GetByURL(ctx, torrents[9].Link)
-		if err == nil {
-			t.Fatal("Expected error when getting deleted torrent, got nil")
+		if _, err := db.Torrent.GetByURL(ctx, torrents[4].Link); err == nil {
+			t.Fatal("Expected error when getting deleted torrent")
 		}
-	})
-
-	t.Run("DeleteByURL", func(t *testing.T) {
-		if err := db.Torrent.DeleteByURL(ctx, torrents[8].Link); err != nil {
-			t.Fatalf("Torrent.DeleteByURL failed: %v", err)
+		if err := db.Torrent.DeleteByURL(ctx, torrents[3].Link); err != nil {
+			t.Fatalf("DeleteByURL failed: %v", err)
 		}
-		_, err := db.Torrent.GetByURL(ctx, torrents[8].Link)
-		if err == nil {
-			t.Fatal("Expected error when getting deleted torrent, got nil")
-		}
-	})
-
-	t.Run("DeleteByDUID", func(t *testing.T) {
-		if err := db.Torrent.DeleteByDownloadUID(ctx, testDUID); err != nil {
-			t.Fatalf("Torrent.DeleteByDownloadUID failed: %v", err)
-		}
-		_, err := db.Torrent.GetByDownloadUID(ctx, testDUID)
-		if err == nil {
-			t.Fatal("Expected error when getting deleted torrent, got nil")
+		if err := db.Torrent.DeleteByDownloadUID(ctx, torrents[2].DownloadUID); err != nil {
+			t.Fatalf("DeleteByDownloadUID failed: %v", err)
 		}
 	})
 }

@@ -39,6 +39,9 @@ type ProgramController interface {
 	RefreshRSS(ctx context.Context, item *model.RSSItem) error
 	DeleteDownloads(ctx context.Context, hashes []string) error
 	SubmitDownload(ctx context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error
+	RetryTorrent(ctx context.Context, link string) error
+	CancelTorrent(ctx context.Context, link string)
+	CancelBangumiTorrents(ctx context.Context, ids []uint)
 }
 
 // Option 配置 Server 的可选依赖。
@@ -246,6 +249,7 @@ func (s *Server) registerRoutes(webuiFS fs.FS) {
 	// 7. 种子管理
 	s.mux.HandleFunc("GET /api/v1/torrent/get_all", s.requireAuth(s.handleGetAllTorrents))
 	s.mux.HandleFunc("POST /api/v1/torrent/download", s.requireAuth(s.handleDownloadTorrent))
+	s.mux.HandleFunc("POST /api/v1/torrent/retry", s.requireAuth(s.handleRetryTorrent))
 	s.mux.HandleFunc("POST /api/v1/torrent/delete", s.requireAuth(s.handleDeleteTorrent))
 	s.mux.HandleFunc("POST /api/v1/torrent/disable", s.requireAuth(s.handleDisableTorrent))
 

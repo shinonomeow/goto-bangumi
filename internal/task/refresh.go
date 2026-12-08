@@ -1,4 +1,4 @@
-// Package tasks 实现定时任务
+// Package task 实现定时任务
 package task
 
 import (
@@ -10,27 +10,26 @@ import (
 	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/refresh"
-	"goto-bangumi/internal/taskrunner"
 )
 
 // RSSRefreshTask RSS 刷新任务
-// 周期性的刷新所有活跃的 rss
+// 周期性地刷新所有活跃的 rss
 type RSSRefreshTask struct {
 	interval  time.Duration
 	enabled   bool
-	runner    *taskrunner.TaskRunner
+	enqueuer  refresh.TorrentEnqueuer
 	db        *database.DB
 	refresher *refresh.Refresher
 }
 
 // NewRSSRefreshTask 创建 RSS 刷新任务
-func NewRSSRefreshTask(programConfig conf.ProgramConfig, runner *taskrunner.TaskRunner, db *database.DB, refresher *refresh.Refresher) *RSSRefreshTask {
+func NewRSSRefreshTask(programConfig conf.ProgramConfig, enqueuer refresh.TorrentEnqueuer, db *database.DB, refresher *refresh.Refresher) *RSSRefreshTask {
 	interval := programConfig.RssTime
 
 	task := &RSSRefreshTask{
 		interval:  time.Duration(interval) * time.Second,
 		enabled:   true,
-		runner:    runner,
+		enqueuer:  enqueuer,
 		db:        db,
 		refresher: refresher,
 	}
@@ -70,14 +69,8 @@ func (t *RSSRefreshTask) Run(ctx context.Context) error {
 			return err
 		}
 		slog.Debug("[refresh] 刷新 RSS 源", "名称", rss.Name, "URL", rss.Link)
-		// 先刷新 Bandumi 然后下载
-		t.refresher.FindNewBangumi(ctx, rss)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		// 调用 refresh 模块的刷新方法
-		t.refresher.RefreshRSS(ctx, rss.Link, t.runner)
+		// 先刷新 Bangumi 再入队下载（同一 RSS 源与手动刷新自动互斥）
+		t.refresher.RefreshFeed(ctx, rss, t.enqueuer)
 
 		// 为了避免短时间内请求过多，每个 RSS 源之间间隔一点时间（支持 ctx 取消及时打断）
 		if i < len(rssList)-1 {

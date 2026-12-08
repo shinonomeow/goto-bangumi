@@ -36,12 +36,17 @@ type fakeProgram struct {
 	refreshOneErr     error
 	deleteDownloadErr error
 
-	reloadCount      int
-	refreshAllCnt    int
-	refreshedIDs     []uint
-	deletedHashes    []string
-	submittedLinks   []string
-	submitDownloadErr error
+	reloadCount        int
+	refreshAllCnt      int
+	refreshedIDs       []uint
+	deletedHashes      []string
+	submittedLinks     []string
+	retriedLinks       []string
+	canceledLinks      []string
+	canceledBangumiIDs []uint
+	submitDownloadErr  error
+	retryTorrentErr    error
+	db                 *database.DB
 }
 
 func (f *fakeProgram) IsRunning() bool {
@@ -111,14 +116,39 @@ func (f *fakeProgram) DeleteDownloads(_ context.Context, hashes []string) error 
 	return nil
 }
 
-func (f *fakeProgram) SubmitDownload(_ context.Context, torrent *model.Torrent, _ *model.Bangumi) error {
+func (f *fakeProgram) SubmitDownload(ctx context.Context, torrent *model.Torrent, _ *model.Bangumi) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.submitDownloadErr != nil {
 		return f.submitDownloadErr
 	}
+	if f.db != nil {
+		_ = f.db.Torrent.Create(ctx, torrent)
+	}
 	f.submittedLinks = append(f.submittedLinks, torrent.Link)
 	return nil
+}
+
+func (f *fakeProgram) RetryTorrent(_ context.Context, link string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.retryTorrentErr != nil {
+		return f.retryTorrentErr
+	}
+	f.retriedLinks = append(f.retriedLinks, link)
+	return nil
+}
+
+func (f *fakeProgram) CancelTorrent(_ context.Context, link string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.canceledLinks = append(f.canceledLinks, link)
+}
+
+func (f *fakeProgram) CancelBangumiTorrents(_ context.Context, ids []uint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.canceledBangumiIDs = append(f.canceledBangumiIDs, ids...)
 }
 
 // staticRSSGetter 模拟 RSS 拉取，按 URL 返回固定 XML。
@@ -162,7 +192,7 @@ func newAPITestEnv(t *testing.T, extraOpts ...Option) *apiTestEnv {
 	env := &apiTestEnv{
 		t:    t,
 		db:   db,
-		prog: &fakeProgram{running: true},
+		prog: &fakeProgram{running: true, db: db},
 		cfg: &conf.Config{
 			Program: conf.ProgramConfig{
 				RssTime:     600,
@@ -548,12 +578,11 @@ func TestRSSEndpoints(t *testing.T) {
 	}
 	rssID := list[0].ID
 
-	// 3. Get RSS torrents（并合并数据库已下载状态）
+	// 3. Get RSS torrents（并合并数据库已完成状态）
 	_ = env.db.Torrent.Create(context.Background(), &model.Torrent{
-		Link:       "https://mikanani.me/Download/ep1.torrent",
-		Name:       "[ANi] 败犬女主太多了 - 01 [1080P][Baha][WEB-DL]",
-		Downloaded: model.DownloadDone,
-		Renamed:    true,
+		Link:   "https://mikanani.me/Download/ep1.torrent",
+		Name:   "[ANi] 败犬女主太多了 - 01 [1080P][Baha][WEB-DL]",
+		Status: model.TorrentCompleted,
 	})
 	rec = env.doJSON(http.MethodGet, "/api/v1/rss/torrent/1", cookie, nil)
 	if rec.Code != http.StatusOK {
@@ -871,18 +900,28 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 		t.Fatalf("submittedLinks after manual download = %v, want 3", env.prog.submittedLinks)
 	}
 
-	// 6. POST /api/v1/torrent/disable 标记种子为已下载+已重命名
+	// 6. POST /api/v1/torrent/disable 取消在途任务并将种子标记为 disabled（兼容 DTO 仍返回 downloaded+renamed）
 	disableURL := "/api/v1/torrent/disable?_id=1&name=ep02&url=" + url.QueryEscape("https://mikanani.me/Download/makeine_02_720p.torrent")
 	rec = env.doJSON(http.MethodPost, disableURL, cookie, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /torrent/disable = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	gotTorrent, err := env.db.Torrent.GetByURL(context.Background(), "https://mikanani.me/Download/makeine_02_720p.torrent")
-	if err != nil || gotTorrent.Downloaded != model.DownloadDone || !gotTorrent.Renamed {
-		t.Fatalf("expected disabled torrent downloaded+renamed, got %+v err=%v", gotTorrent, err)
+	if err != nil || gotTorrent.Status != model.TorrentDisabled || !gotTorrent.IsDownloaded() || !gotTorrent.IsRenamed() {
+		t.Fatalf("expected disabled torrent status=disabled, got %+v err=%v", gotTorrent, err)
 	}
 
-	// 7. POST /api/v1/torrent/delete 删除种子记录
+	// 6.5 POST /api/v1/torrent/retry 触发精准重试
+	retryURL := "/api/v1/torrent/retry?url=" + url.QueryEscape("https://mikanani.me/Download/makeine_02_720p.torrent")
+	rec = env.doJSON(http.MethodPost, retryURL, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /torrent/retry = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if len(env.prog.retriedLinks) != 1 || env.prog.retriedLinks[0] != "https://mikanani.me/Download/makeine_02_720p.torrent" {
+		t.Fatalf("retriedLinks = %v", env.prog.retriedLinks)
+	}
+
+	// 7. POST /api/v1/torrent/delete 先取消在途任务再删除种子记录
 	deleteURL := "/api/v1/torrent/delete?url=" + url.QueryEscape("https://mikanani.me/Download/makeine_02_720p.torrent")
 	rec = env.doJSON(http.MethodPost, deleteURL, cookie, nil)
 	if rec.Code != http.StatusOK {
@@ -890,5 +929,8 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 	}
 	if _, err := env.db.Torrent.GetByURL(context.Background(), "https://mikanani.me/Download/makeine_02_720p.torrent"); err == nil {
 		t.Fatal("torrent should be deleted from db")
+	}
+	if len(env.prog.canceledLinks) < 2 {
+		t.Fatalf("expected CancelTorrent called on disable & delete, got %v", env.prog.canceledLinks)
 	}
 }

@@ -17,7 +17,7 @@
   - `database`：gorm 查询回调统一把 `gorm.ErrRecordNotFound` 标记为 `ErrNotFound`。
 - **中间层只包装不改标签**：用 `fmt.Errorf("动作: %w", err)` 补充上下文，禁止用 `%v` 或重新 `errors.New` 截断原因链；消费层只用 `errors.Is` 判断。
 - **ctx 取消不是错误类别**：调用方 ctx 取消/超时原样返回 `ctx.Err()`，不打任何标签，`IsRetryable` 对其返回 false。
-- **只重试暂时性错误，不做解析重试**：标题/集数解析失败、鉴权失败、配置/路径非法等确定性错误重试没有意义，直接返回错误终止并暴露问题。TaskRunner handler 统一用 `retryPolicy` 做有次数上限的重试（add 5 次、downloading 列表 20 次、rename 3 次）。
+- **只重试暂时性错误，不做解析重试**：标题/集数解析失败、鉴权失败、配置/路径非法等确定性错误重试没有意义，直接终止并落库暴露问题。种子流水线（`internal/pipeline`）单步操作统一用 `retryDo` 做有次数上限的重试（add 5 次×10s、rename 3 次×15s）；`DownloadWatcher` 批量拉取列表遇到暂时性错误按 15s → 60s 指数退避持续重试（不误杀在途下载，单任务由持久化 `PushedAt` 4h 超时兜底）。
 - **元数据解析的降级规则**：Mikan/TMDB 返回暂时性错误或配置错误时中止本次番剧创建（下轮重试 / 暴露给用户），返回未找到或解析失败时降级到下一级解析。
 - **不做未经实测确认的延迟保护**：下载器或文件查询不到目标条目时直接返回错误，不静默返回空列表当成功跳过，避免掩盖真实问题（待后续实测确有延迟再针对性处理）。
 - **状态落库严格依赖成功**：例如 `Rename` 阶段必须等重命名调用返回 `nil` 后才将数据库标记为已重命名，失败时绝不写成功状态。
@@ -29,10 +29,10 @@
   - 标题基础解析复用上游 `github.com/shinonomeow/AniTitleParser`（固定补丁目录 `./config/patches`）。
   - 提供零正则 Mikan 解析、TMDB 查询、本地路径解析，以及种子到番剧的多源聚合解析（`TorrentToBangumi`）与正则过滤（`FilterTorrent`）。
 - **刷新编排 `internal/refresh`**：拉取 RSS 对比新种子、调用 `parser` 识别与过滤新番剧、入库并提交下载任务。
-- **任务流转 `internal/taskrunner`**：管理种子的生命周期（添加、批量检查与下载监控、重命名），支持单任务并发与批量轮询阶段，以种子 URL 去重，同一时间一个种子只进入一次。
+- **种子流水线 `internal/pipeline`**：以数据库 `Torrent.Status`（`pending` → `downloading` → `downloaded` → `completed` / `failed` / `disabled`）为单一事实来源，由 `Dispatcher`（容量背压与 10m 槽位让位）、`DownloadWatcher`（单协程防抖批量轮询）和 `RenamerWorker`（并发重命名与通知）三阶段协作推进；支持启动/热重载自动断点恢复、按 `failed_stage` 精准重试、关闭重命名时仍发送下载完成通知，以及删除/禁用时取消在途任务与 CAS 乐观更新。
 - **定时调度 `internal/scheduler` / `internal/task`**：按配置周期定时触发 RSS 刷新任务。
 - **种子下载 `internal/download`**：抽象下载器接口（支持 qBittorrent / CloudDrive / Alist），提供添加下载、批量状态列表、文件查询、移动与重命名。
-- **重命名 `internal/rename`**：根据番剧信息与解析出的集数生成标准文件名，跳过 `0.5` 特别篇并触发通知。
+- **重命名 `internal/rename`**：根据番剧信息与解析出的集数生成标准文件名，跳过 `0.5` 特别篇并触发通知；关闭自动重命名时亦提供 `NotifyDownloaded` 发送下载完成通知。
 - **网络请求 `internal/network`**：基于标准库 `net/http` 与 `RoundTripper` 链，提供代理、按站点限速、429/5xx 指数退避重试、GET 内存缓存与 `singleflight` 去重。
 - **海报缓存 `internal/poster`**：负责海报下载（绕过 HTTP 内存缓存、图片魔数校验）与本地磁盘缓存（`./data/posters`，SHA-256 命名、原子落盘）。
 - **通知 `internal/notification`**：将下载/重命名结果推送到通知渠道（Telegram）。

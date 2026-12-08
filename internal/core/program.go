@@ -18,13 +18,12 @@ import (
 	"goto-bangumi/internal/network"
 	"goto-bangumi/internal/notification"
 	"goto-bangumi/internal/parser"
+	"goto-bangumi/internal/pipeline"
 	"goto-bangumi/internal/refresh"
 	"goto-bangumi/internal/rename"
 	"goto-bangumi/internal/rss"
 	"goto-bangumi/internal/scheduler"
 	"goto-bangumi/internal/task"
-	"goto-bangumi/internal/taskrunner"
-	"goto-bangumi/internal/taskrunner/handlers"
 )
 
 const (
@@ -64,7 +63,7 @@ type Program struct {
 // runtime 表示基于某一版配置构建的单代后台实例。
 type runtime struct {
 	downloader *download.DownloadClient
-	runner     *taskrunner.TaskRunner
+	pipeline   *pipeline.Pipeline
 	refresher  *refresh.Refresher
 	scheduler  *scheduler.Scheduler
 }
@@ -155,7 +154,7 @@ func (p *Program) CheckDownloader(ctx context.Context) error {
 // RefreshAllRSS 立即使用当前运行代次刷新所有启用的 RSS 订阅。
 func (p *Program) RefreshAllRSS(ctx context.Context) error {
 	rt := p.currentRuntime()
-	if rt == nil || rt.refresher == nil || rt.runner == nil {
+	if rt == nil || rt.refresher == nil || rt.pipeline == nil {
 		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
 	}
 	rssList, err := p.db.RSS.ListActive(ctx)
@@ -166,11 +165,7 @@ func (p *Program) RefreshAllRSS(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		rt.refresher.FindNewBangumi(ctx, item)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		rt.refresher.RefreshRSS(ctx, item.Link, rt.runner)
+		rt.refresher.RefreshFeed(ctx, item, rt.pipeline)
 	}
 	return nil
 }
@@ -181,14 +176,10 @@ func (p *Program) RefreshRSS(ctx context.Context, item *model.RSSItem) error {
 		return errors.New("[program] RSS 项为空")
 	}
 	rt := p.currentRuntime()
-	if rt == nil || rt.refresher == nil || rt.runner == nil {
+	if rt == nil || rt.refresher == nil || rt.pipeline == nil {
 		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
 	}
-	rt.refresher.FindNewBangumi(ctx, item)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	rt.refresher.RefreshRSS(ctx, item.Link, rt.runner)
+	rt.refresher.RefreshFeed(ctx, item, rt.pipeline)
 	return nil
 }
 
@@ -204,17 +195,49 @@ func (p *Program) DeleteDownloads(ctx context.Context, hashes []string) error {
 	return rt.downloader.Delete(ctx, hashes)
 }
 
-// SubmitDownload 向当前运行代次的任务执行器提交单个种子下载任务。
-func (p *Program) SubmitDownload(_ context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error {
+// SubmitDownload 向当前运行代次的种子流水线提交单个种子下载（新建或重置失败/禁用状态后入队）。
+func (p *Program) SubmitDownload(ctx context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error {
 	if torrent == nil {
 		return errors.New("[program] 种子为空")
 	}
 	rt := p.currentRuntime()
-	if rt == nil || rt.runner == nil {
+	if rt == nil || rt.pipeline == nil {
 		return errors.New("[program] 后台服务未运行，无法提交下载任务")
 	}
-	rt.runner.Submit(taskrunner.NewAddTask(torrent, bangumi))
-	return nil
+	if bangumi != nil {
+		torrent.Bangumi = bangumi
+		if torrent.BangumiID == 0 {
+			torrent.BangumiID = bangumi.ID
+		}
+	}
+	return rt.pipeline.SubmitManual(ctx, torrent)
+}
+
+// RetryTorrent 按失败阶段精准重试指定的失败种子。
+func (p *Program) RetryTorrent(ctx context.Context, link string) error {
+	rt := p.currentRuntime()
+	if rt == nil || rt.pipeline == nil {
+		return errors.New("[program] 后台服务未运行，无法重试任务")
+	}
+	return rt.pipeline.Retry(ctx, link)
+}
+
+// CancelTorrent 取消指定种子在当前运行代次中的在途任务（若后台未运行则安全忽略）。
+func (p *Program) CancelTorrent(ctx context.Context, link string) {
+	rt := p.currentRuntime()
+	if rt == nil || rt.pipeline == nil {
+		return
+	}
+	rt.pipeline.Cancel(ctx, link)
+}
+
+// CancelBangumiTorrents 取消指定番剧关联的所有在途种子任务（若后台未运行则安全忽略）。
+func (p *Program) CancelBangumiTorrents(ctx context.Context, ids []uint) {
+	rt := p.currentRuntime()
+	if rt == nil || rt.pipeline == nil {
+		return
+	}
+	rt.pipeline.CancelByBangumiIDs(ctx, ids)
 }
 
 // Run 阻塞管理后台运行代次的启动、暂停、热重载与优雅退出，直到 ctx 被取消且当前代次安全停止。
@@ -276,8 +299,8 @@ func (p *Program) Run(ctx context.Context) error {
 		}
 
 		runCtx, cancel := context.WithCancel(ctx)
-		// 先同步启动 TaskRunner（直接绑定 runCtx），确保对外开放 API 与启动定时调度器时执行器已就绪
-		rt.runner.Start(runCtx)
+		// 先同步启动种子流水线（绑定 runCtx 并从数据库恢复未完成任务），确保对外开放 API 与定时调度器时流水线已就绪
+		rt.pipeline.Start(runCtx)
 		p.setActiveRuntime(rt)
 
 		done := make(chan error, 1)
@@ -471,39 +494,36 @@ func (p *Program) buildRuntime(cfg *conf.Config) (*runtime, error) {
 		return nil, fmt.Errorf("[program] 初始化下载器失败: %w", err)
 	}
 
-	// 创建 taskrunner 并注册各阶段处理器
+	// 创建种子流水线（数据库状态为单一事实来源，自动管理推下载、批量下载监控与重命名通知）
 	rssClient := rss.NewClient(netClient)
 	renamer := rename.New(p.db, downloader)
 	refresher := refresh.New(p.db, bangumiParser, rssClient)
-	runner := taskrunner.New(8, 4)
-	runner.Register(taskrunner.PhaseAdding, handlers.NewAddHandler(p.db, downloader))                   // 添加到下载器（持有下载槽位）
-	runner.RegisterBatch(taskrunner.PhaseDownloading, handlers.NewDownloadingHandler(p.db, downloader)) // 批量检查入列与下载进度
-	runner.Register(taskrunner.PhaseRenaming, handlers.NewRenameHandler(p.db, renamer))                   // 重命名文件
+	pipe := pipeline.New(p.db, downloader, renamer, pipeline.DefaultOptions(cfg.Rename.Enable))
 
 	// 创建调度器并注册定时任务
 	sched := scheduler.New()
-	sched.AddTask(task.NewRSSRefreshTask(cfg.Program, runner, p.db, refresher))
+	sched.AddTask(task.NewRSSRefreshTask(cfg.Program, pipe, p.db, refresher))
 
 	return &runtime{
 		downloader: downloader,
-		runner:     runner,
+		pipeline:   pipe,
 		refresher:  refresher,
 		scheduler:  sched,
 	}, nil
 }
 
-// run 启动定时调度器并等待其与已启动的 TaskRunner 全部安全退出（超时返回错误）。
-// 调用前已由 Program.Run 完成下载器连通性检查并同步启动 TaskRunner。
+// run 启动定时调度器并等待其与已启动的种子流水线全部安全退出（超时返回错误）。
+// 调用前已由 Program.Run 完成下载器连通性检查并同步启动 Pipeline。
 func (rt *runtime) run(ctx context.Context) error {
 	var wg sync.WaitGroup
 
-	// 定时调度器在 TaskRunner 就绪后启动；ctx 取消后同步等待调度器与 TaskRunner 全部协程安全退出
+	// 定时调度器在流水线就绪后启动；ctx 取消后同步等待调度器与流水线全部协程安全退出
 	wg.Go(func() {
 		rt.scheduler.Run(ctx)
 	})
 	wg.Go(func() {
 		<-ctx.Done()
-		rt.runner.Wait()
+		rt.pipeline.Wait()
 	})
 
 	done := make(chan struct{})

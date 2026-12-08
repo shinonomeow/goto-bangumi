@@ -4,33 +4,59 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/parser"
 	"goto-bangumi/internal/rss"
-	"goto-bangumi/internal/taskrunner"
 )
 
 // 流程为: 取种子列表 -> 对比数据库中已有的种子 -> 返回新增的种子 -> 检查是否有对应的番剧信息
-// -> 如果有 调用 filter, 反回符合条件的种子
-// -> 如果没有, 先过一下基础 filter, 然后调用 解析
+// -> 如果有 调用 filter, 返回符合条件的种子并交由 TorrentEnqueuer 统一入库与调度下载
+// -> 如果没有, 先过一下基础 filter, 然后调用解析创建番剧
 
-// Refresher 封装了刷新操作所需的数据库、解析器与 RSS 客户端依赖
+// TorrentEnqueuer 抽象新种子的入队能力，解耦 refresh 与具体流水线实现。
+type TorrentEnqueuer interface {
+	Enqueue(ctx context.Context, torrent *model.Torrent) (bool, error)
+}
+
+// Refresher 封装了刷新操作所需的数据库、解析器与 RSS 客户端依赖，
+// 并按 RSS 链接维度提供防重入互斥，避免定时刷新与手动刷新并发撞车。
 type Refresher struct {
 	db     *database.DB
 	parser *parser.Parser
 	rss    *rss.Client
+
+	lockMu   sync.Mutex
+	urlLocks map[string]*sync.Mutex
 }
 
 // New 创建 Refresher 实例；p 为 nil 时默认使用 parser.Default()，rssClient 由调用方显式注入
 func New(db *database.DB, p *parser.Parser, rssClient *rss.Client) *Refresher {
 	return &Refresher{
-		db:     db,
-		parser: p,
-		rss:    rssClient,
+		db:       db,
+		parser:   p,
+		rss:      rssClient,
+		urlLocks: make(map[string]*sync.Mutex),
 	}
+}
+
+func (r *Refresher) lockRSS(url string) func() {
+	r.lockMu.Lock()
+	if r.urlLocks == nil {
+		r.urlLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := r.urlLocks[url]
+	if !ok {
+		mu = &sync.Mutex{}
+		r.urlLocks[url] = mu
+	}
+	r.lockMu.Unlock()
+
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (r *Refresher) bangumiParser() *parser.Parser {
@@ -68,7 +94,22 @@ func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torren
 	return newTorrents
 }
 
-// FindNewBangumi 从 rss 里面看看没有没新的番剧
+// RefreshFeed 串行执行单个 RSS 源的新番发现与新种子入队（同 URL 自动互斥防重入）。
+func (r *Refresher) RefreshFeed(ctx context.Context, rssItem *model.RSSItem, enqueuer TorrentEnqueuer) {
+	if rssItem == nil {
+		return
+	}
+	unlock := r.lockRSS(rssItem.Link)
+	defer unlock()
+
+	r.FindNewBangumi(ctx, rssItem)
+	if ctx.Err() != nil {
+		return
+	}
+	r.RefreshRSS(ctx, rssItem.Link, enqueuer)
+}
+
+// FindNewBangumi 从 rss 里面看看有没有新的番剧
 func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) {
 	slog.Info("[FindNewBangumi]检查 RSS 是否有新的番剧", "RSS 名称", rssItem.Name)
 	feed, err := r.rss.Fetch(ctx, rssItem.Link)
@@ -79,7 +120,7 @@ func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) 
 	torrents := rssItemsToTorrents(feed.Items)
 	for _, t := range torrents {
 		// 突然想起来, possess title 后,名字会和 torrent 里面的差很多,这时就会导致不停的创建
-		// 这就是之前 AB 会导致不停的创建的原因, 新在已经解决了
+		// 这就是之前 AB 会导致不停的创建的原因, 现在已经解决了
 		// 解决方案是在解析 RSS 条目时就对标题做规范化处理
 		_, err := r.db.Bangumi.GetByParseTitle(ctx, t.Name)
 		// 没有找到, 说明是新的番剧
@@ -122,20 +163,30 @@ func (r *Refresher) createBangumi(ctx context.Context, torrent *model.Torrent, r
 	}
 }
 
-func (r *Refresher) RefreshRSS(ctx context.Context, url string, runner *taskrunner.TaskRunner) {
+// RefreshRSS 拉取指定 RSS 的新增种子，按关联番剧规则过滤后交给 enqueuer 统一入库与调度。
+func (r *Refresher) RefreshRSS(ctx context.Context, url string, enqueuer TorrentEnqueuer) {
 	slog.Info("[RefreshRSS]刷新 RSS", "URL", url)
 	torrents := r.getTorrents(ctx, url)
 	slog.Debug("[RefreshRSS]获取种子列表", "数量", len(torrents))
 	for _, t := range torrents {
+		if ctx.Err() != nil {
+			return
+		}
 		metaData, err := r.db.Bangumi.GetByParseTitle(ctx, t.Name)
 		slog.Debug("[RefreshRSS]检查番剧信息", "种子名称", t.Name, "error", err)
 		if err != nil {
 			continue
 		}
 		if parser.FilterTorrent(t, metaData.IncludeFilter, metaData.ExcludeFilter) {
+			t.BangumiID = metaData.ID
 			t.Bangumi = metaData
-			_ = r.db.Torrent.Create(ctx, t)
-			runner.Submit(taskrunner.NewAddTask(t, t.Bangumi))
+			if enqueuer != nil {
+				if _, err := enqueuer.Enqueue(ctx, t); err != nil {
+					slog.Error("[RefreshRSS] 种子入队失败", "种子名称", t.Name, "error", err)
+				}
+			} else if err := r.db.Torrent.Create(ctx, t); err != nil {
+				slog.Error("[RefreshRSS] 保存种子失败", "种子名称", t.Name, "error", err)
+			}
 		}
 	}
 }

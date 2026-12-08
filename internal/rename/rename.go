@@ -125,3 +125,41 @@ func (r *Renamer) Rename(ctx context.Context, torrent *model.Torrent, bangumi *m
 	return nil
 }
 
+// NotifyDownloaded 在关闭自动重命名时，种子下载完成后仍发送通知。
+func (r *Renamer) NotifyDownloaded(ctx context.Context, torrent *model.Torrent, bangumi *model.Bangumi) {
+	if torrent == nil {
+		return
+	}
+	if bangumi == nil && r.db != nil && torrent.BangumiID > 0 {
+		if b, err := r.db.Bangumi.GetByIDUnscoped(ctx, torrent.BangumiID); err == nil {
+			bangumi = b
+		}
+	}
+
+	var image []byte
+	if bangumi != nil && bangumi.PosterLink != "" {
+		var err error
+		image, err = poster.Load(ctx, bangumi.PosterLink)
+		if err != nil {
+			slog.Error("[rename] Failed to download poster", "error", err)
+		}
+	}
+
+	metaInfo := parser.ParseTitle(torrent.Name)
+	var text string
+	switch {
+	case bangumi != nil && metaInfo != nil && metaInfo.HasEpisode():
+		text = fmt.Sprintf("番剧名称：%s\n季度：第%d季\n更新集数：第%d集",
+			bangumi.OfficialTitle, bangumi.Season, metaInfo.Episode)
+	case bangumi != nil:
+		text = fmt.Sprintf("番剧名称：%s\n季度：第%d季\n下载完成：%s",
+			bangumi.OfficialTitle, bangumi.Season, torrent.Name)
+	default:
+		text = fmt.Sprintf("下载完成：%s", torrent.Name)
+	}
+	notification.NotificationClient.Send(ctx, &notification.Message{
+		Text:  text,
+		Image: image,
+	})
+}
+

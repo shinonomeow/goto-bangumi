@@ -192,6 +192,9 @@ func (s *Server) handleDeleteBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
 		return
 	}
+	if s.program != nil {
+		s.program.CancelBangumiTorrents(r.Context(), []uint{id})
+	}
 	if err := s.deleteBangumiFilesIfRequested(r.Context(), r, []uint{id}); err != nil {
 		slog.Error("[api] 删除番剧关联下载文件失败", "id", id, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to delete bangumi files", "删除关联文件失败")
@@ -214,6 +217,9 @@ func (s *Server) handleDeleteBangumiMany(w http.ResponseWriter, r *http.Request)
 	if err := decodeJSON(r, &ids); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID list", "番剧 ID 列表格式错误")
 		return
+	}
+	if s.program != nil {
+		s.program.CancelBangumiTorrents(r.Context(), ids)
 	}
 	if err := s.deleteBangumiFilesIfRequested(r.Context(), r, ids); err != nil {
 		slog.Error("[api] 批量删除番剧关联下载文件失败", "ids", ids, "error", err)
@@ -238,6 +244,9 @@ func (s *Server) handleDisableBangumi(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
 		return
 	}
+	if s.program != nil {
+		s.program.CancelBangumiTorrents(r.Context(), []uint{id})
+	}
 	if err := s.deleteBangumiFilesIfRequested(r.Context(), r, []uint{id}); err != nil {
 		slog.Error("[api] 禁用番剧时删除关联文件失败", "id", id, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to delete bangumi files", "删除关联文件失败")
@@ -260,6 +269,9 @@ func (s *Server) handleDisableBangumiMany(w http.ResponseWriter, r *http.Request
 	if err := decodeJSON(r, &ids); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID list", "番剧 ID 列表格式错误")
 		return
+	}
+	if s.program != nil {
+		s.program.CancelBangumiTorrents(r.Context(), ids)
 	}
 	if err := s.deleteBangumiFilesIfRequested(r.Context(), r, ids); err != nil {
 		slog.Error("[api] 批量禁用番剧时删除关联文件失败", "ids", ids, "error", err)

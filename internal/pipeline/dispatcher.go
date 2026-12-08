@@ -30,9 +30,7 @@ func (p *Pipeline) runDispatcher(ctx context.Context) {
 	defer stopTimer()
 
 	resetTimer := func(d time.Duration) {
-		if d < 0 {
-			d = 0
-		}
+		d = max(d, 0)
 		if slotTimer == nil {
 			slotTimer = time.NewTimer(d)
 		} else {
@@ -83,11 +81,7 @@ func (p *Pipeline) dispatchPending(ctx context.Context) time.Duration {
 
 	if available <= 0 {
 		if p.hasPendingWaiting(ctx, skip) && !earliestExpiry.IsZero() {
-			wait := time.Until(earliestExpiry)
-			if wait < time.Millisecond {
-				wait = time.Millisecond
-			}
-			return wait
+			return max(time.Until(earliestExpiry), time.Millisecond)
 		}
 		return 0
 	}
@@ -126,11 +120,7 @@ func (p *Pipeline) dispatchPending(ctx context.Context) time.Duration {
 	}
 
 	if hasMorePending && !earliestExpiry.IsZero() {
-		wait := time.Until(earliestExpiry)
-		if wait < time.Millisecond {
-			wait = time.Millisecond
-		}
-		return wait
+		return max(time.Until(earliestExpiry), time.Millisecond)
 	}
 	return 0
 }

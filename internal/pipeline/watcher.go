@@ -143,9 +143,7 @@ func (w *downloadWatcher) run(ctx context.Context) {
 	defer stopTimer()
 
 	resetTimer := func(d time.Duration) {
-		if d < 0 {
-			d = 0
-		}
+		d = max(d, 0)
 		if timer == nil {
 			timer = time.NewTimer(d)
 		} else {
@@ -442,15 +440,10 @@ func backoffDelay(initial, maxDelay time.Duration, attempt int) time.Duration {
 	if initial <= 0 {
 		initial = 15 * time.Second
 	}
-	if maxDelay < initial {
-		maxDelay = initial
-	}
+	maxDelay = max(maxDelay, initial)
 	d := initial
 	for i := 1; i < attempt && d < maxDelay; i++ {
-		d *= 2
-		if d > maxDelay {
-			d = maxDelay
-		}
+		d = min(d*2, maxDelay)
 	}
 	return d
 }
@@ -462,10 +455,7 @@ func minPositive(a, b time.Duration) time.Duration {
 	if b <= 0 {
 		return a
 	}
-	if b < a {
-		return b
-	}
-	return a
+	return min(a, b)
 }
 
 func effectivePushedAt(t *model.Torrent, fallback time.Time) time.Time {

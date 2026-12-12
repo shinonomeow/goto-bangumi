@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	clouddrive "goto-bangumi/gen"
 	"goto-bangumi/internal/conf"
+	"goto-bangumi/internal/download/clouddrivepb"
 
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
@@ -56,7 +56,7 @@ type probeEnv struct {
 	parentDir   string
 	keepData    bool
 	conn        *grpc.ClientConn
-	rpc         clouddrive.CloudDriveFileSrvClient
+	rpc         clouddrivepb.CloudDriveFileSrvClient
 	limiter     *rate.Limiter
 	cloudName   string
 	cloudAcctID string
@@ -101,7 +101,7 @@ func newProbeEnv(t *testing.T) *probeEnv {
 		parentDir: parentDir,
 		keepData:  os.Getenv("CD2_KEEP_TEST_DATA") == "1",
 		conn:      conn,
-		rpc:       clouddrive.NewCloudDriveFileSrvClient(conn),
+		rpc:       clouddrivepb.NewCloudDriveFileSrvClient(conn),
 		limiter:   rate.NewLimiter(rate.Limit(1.0), 1), // 保底 1 QPS，拿到配置后再更新
 	}
 	env.resolveCloud()
@@ -131,7 +131,7 @@ func (e *probeEnv) resolveCloud() {
 		e.t.Logf("[info] GetAllCloudApis 不可用，回退使用 FindFileByPath 获取 CloudAPI: %s", formatRPCError(err))
 		e.wait()
 		fCtx, fCancel := e.ctx(10 * time.Second)
-		f, fErr := e.rpc.FindFileByPath(fCtx, &clouddrive.FindFileByPathRequest{Path: e.parentDir})
+		f, fErr := e.rpc.FindFileByPath(fCtx, &clouddrivepb.FindFileByPathRequest{Path: e.parentDir})
 		fCancel()
 		if fErr != nil {
 			e.t.Logf("[warn] FindFileByPath 回退失败: %s", formatRPCError(fErr))
@@ -167,7 +167,7 @@ func (e *probeEnv) resolveCloud() {
 		e.wait()
 		cfgCtx, cfgCancel := e.ctx(10 * time.Second)
 		defer cfgCancel()
-		cfg, err := e.rpc.GetCloudAPIConfig(cfgCtx, &clouddrive.GetCloudAPIConfigRequest{
+		cfg, err := e.rpc.GetCloudAPIConfig(cfgCtx, &clouddrivepb.GetCloudAPIConfigRequest{
 			CloudName: e.cloudName,
 			UserName:  e.cloudAcctID,
 		})
@@ -192,7 +192,7 @@ func (e *probeEnv) createSandbox(tag string) (sandboxPath, sandboxName string) {
 	ctx, cancel := e.ctx(15 * time.Second)
 	defer cancel()
 
-	res, err := e.rpc.CreateFolder(ctx, &clouddrive.CreateFolderRequest{
+	res, err := e.rpc.CreateFolder(ctx, &clouddrivepb.CreateFolderRequest{
 		ParentPath: e.parentDir,
 		FolderName: sandboxName,
 	})
@@ -212,7 +212,7 @@ func (e *probeEnv) createSandbox(tag string) (sandboxPath, sandboxName string) {
 		e.wait()
 		cCtx, cCancel := e.ctx(15 * time.Second)
 		defer cCancel()
-		delRes, delErr := e.rpc.DeleteFile(cCtx, &clouddrive.FileRequest{Path: sandboxPath})
+		delRes, delErr := e.rpc.DeleteFile(cCtx, &clouddrivepb.FileRequest{Path: sandboxPath})
 		if delErr != nil {
 			e.t.Logf("[cleanup] 删除沙箱目录 %s 失败: %s", sandboxPath, formatRPCError(delErr))
 			return
@@ -237,7 +237,7 @@ func (e *probeEnv) cleanupOfflineHashes(hashes []string, deleteFiles bool) {
 		e.wait()
 		ctx, cancel := e.ctx(15 * time.Second)
 		defer cancel()
-		res, err := e.rpc.RemoveOfflineFiles(ctx, &clouddrive.RemoveOfflineFilesRequest{
+		res, err := e.rpc.RemoveOfflineFiles(ctx, &clouddrivepb.RemoveOfflineFilesRequest{
 			CloudName:      e.cloudName,
 			CloudAccountId: e.cloudAcctID,
 			DeleteFiles:    deleteFiles,
@@ -252,12 +252,12 @@ func (e *probeEnv) cleanupOfflineHashes(hashes []string, deleteFiles bool) {
 	})
 }
 
-func (e *probeEnv) listSubFiles(dirPath string, forceRefresh bool, checkExpires *bool) ([]*clouddrive.CloudDriveFile, error) {
+func (e *probeEnv) listSubFiles(dirPath string, forceRefresh bool, checkExpires *bool) ([]*clouddrivepb.CloudDriveFile, error) {
 	e.wait()
 	ctx, cancel := e.ctx(20 * time.Second)
 	defer cancel()
 
-	stream, err := e.rpc.GetSubFiles(ctx, &clouddrive.ListSubFileRequest{
+	stream, err := e.rpc.GetSubFiles(ctx, &clouddrivepb.ListSubFileRequest{
 		Path:         dirPath,
 		ForceRefresh: forceRefresh,
 		CheckExpires: checkExpires,
@@ -265,7 +265,7 @@ func (e *probeEnv) listSubFiles(dirPath string, forceRefresh bool, checkExpires 
 	if err != nil {
 		return nil, err
 	}
-	var all []*clouddrive.CloudDriveFile
+	var all []*clouddrivepb.CloudDriveFile
 	for {
 		reply, err := stream.Recv()
 		if err == io.EOF {
@@ -286,7 +286,7 @@ func (e *probeEnv) createSmallFile(parentDir, fileName, content string) string {
 	ctx, cancel := e.ctx(20 * time.Second)
 	defer cancel()
 
-	cr, err := e.rpc.CreateFile(ctx, &clouddrive.CreateFileRequest{
+	cr, err := e.rpc.CreateFile(ctx, &clouddrivepb.CreateFileRequest{
 		ParentPath: parentDir,
 		FileName:   fileName,
 	})
@@ -297,7 +297,7 @@ func (e *probeEnv) createSmallFile(parentDir, fileName, content string) string {
 
 	e.wait()
 	data := []byte(content)
-	wr, err := e.rpc.WriteToFile(ctx, &clouddrive.WriteFileRequest{
+	wr, err := e.rpc.WriteToFile(ctx, &clouddrivepb.WriteFileRequest{
 		FileHandle:        handle,
 		StartPos:          0,
 		Length:            uint64(len(data)),
@@ -307,7 +307,7 @@ func (e *probeEnv) createSmallFile(parentDir, fileName, content string) string {
 	})
 	if err != nil {
 		// 若写入失败，兜底尝试关闭句柄
-		_, _ = e.rpc.CloseFile(ctx, &clouddrive.CloseFileRequest{
+		_, _ = e.rpc.CloseFile(ctx, &clouddrivepb.CloseFileRequest{
 			FileHandle:        handle,
 			UploadImmediately: proto.Bool(true),
 		})
@@ -345,7 +345,7 @@ func formatRPCError(err error) string {
 	return err.Error()
 }
 
-func formatOfflineFile(f *clouddrive.OfflineFile) string {
+func formatOfflineFile(f *clouddrivepb.OfflineFile) string {
 	return fmt.Sprintf("name=%q hash=%q status=%s done=%.1f%% size=%d peers=%d fileId=%q parentId=%q addTime=%d url=%q",
 		f.GetName(), f.GetInfoHash(), f.GetStatus().String(), f.GetPercendDone(),
 		f.GetSize(), f.GetPeers(), f.GetFileId(), f.GetParentId(), f.GetAddTime(), f.GetUrl())
@@ -378,7 +378,7 @@ func TestProbe0_Capabilities(t *testing.T) {
 		env.wait()
 		ctx, cancel := env.ctx(10 * time.Second)
 		defer cancel()
-		info, err := env.rpc.GetApiTokenInfo(ctx, &clouddrive.StringValue{Value: env.token})
+		info, err := env.rpc.GetApiTokenInfo(ctx, &clouddrivepb.StringValue{Value: env.token})
 		if err != nil {
 			t.Logf("GetApiTokenInfo 失败: %s", formatRPCError(err))
 			return
@@ -412,7 +412,7 @@ func TestProbe0_Capabilities(t *testing.T) {
 
 		if env.cloudName != "" {
 			env.wait()
-			cfg, err := env.rpc.GetCloudAPIConfig(ctx, &clouddrive.GetCloudAPIConfigRequest{
+			cfg, err := env.rpc.GetCloudAPIConfig(ctx, &clouddrivepb.GetCloudAPIConfigRequest{
 				CloudName: env.cloudName,
 				UserName:  env.cloudAcctID,
 			})
@@ -441,7 +441,7 @@ func TestProbe0_Capabilities(t *testing.T) {
 		env.wait()
 		ctx, cancel := env.ctx(10 * time.Second)
 		defer cancel()
-		f, err := env.rpc.FindFileByPath(ctx, &clouddrive.FindFileByPathRequest{
+		f, err := env.rpc.FindFileByPath(ctx, &clouddrivepb.FindFileByPathRequest{
 			ParentPath: "",
 			Path:       env.parentDir,
 		})
@@ -469,7 +469,7 @@ func TestProbe0_Capabilities(t *testing.T) {
 		ctx, cancel := env.ctx(10 * time.Second)
 		defer cancel()
 
-		sp, err := env.rpc.GetSpaceInfo(ctx, &clouddrive.FileRequest{Path: env.parentDir})
+		sp, err := env.rpc.GetSpaceInfo(ctx, &clouddrivepb.FileRequest{Path: env.parentDir})
 		if err != nil {
 			t.Logf("GetSpaceInfo 失败: %s", formatRPCError(err))
 		} else {
@@ -478,7 +478,7 @@ func TestProbe0_Capabilities(t *testing.T) {
 
 		if env.cloudName != "" {
 			env.wait()
-			q, err := env.rpc.GetOfflineQuotaInfo(ctx, &clouddrive.OfflineQuotaRequest{
+			q, err := env.rpc.GetOfflineQuotaInfo(ctx, &clouddrivepb.OfflineQuotaRequest{
 				CloudName:      env.cloudName,
 				CloudAccountId: env.cloudAcctID,
 				Path:           proto.String(env.parentDir),
@@ -515,7 +515,7 @@ func TestProbe1_FolderAPIs(t *testing.T) {
 		for _, tc := range cases {
 			env.wait()
 			ctx, cancel := env.ctx(10 * time.Second)
-			f, err := env.rpc.FindFileByPath(ctx, &clouddrive.FindFileByPathRequest{
+			f, err := env.rpc.FindFileByPath(ctx, &clouddrivepb.FindFileByPathRequest{
 				ParentPath: tc.parentPath,
 				Path:       tc.subPath,
 			})
@@ -544,7 +544,7 @@ func TestProbe1_FolderAPIs(t *testing.T) {
 		for _, tc := range cases {
 			env.wait()
 			ctx, cancel := env.ctx(15 * time.Second)
-			res, err := env.rpc.CreateFolder(ctx, &clouddrive.CreateFolderRequest{
+			res, err := env.rpc.CreateFolder(ctx, &clouddrivepb.CreateFolderRequest{
 				ParentPath: tc.parentPath,
 				FolderName: tc.folderName,
 			})
@@ -579,7 +579,7 @@ func TestProbe1_FolderAPIs(t *testing.T) {
 		for _, p := range []string{level1Path, sandbox} {
 			env.wait()
 			ctx, cancel := env.ctx(10 * time.Second)
-			props, err := env.rpc.GetFileDetailProperties(ctx, &clouddrive.FileRequest{Path: p})
+			props, err := env.rpc.GetFileDetailProperties(ctx, &clouddrivepb.FileRequest{Path: p})
 			cancel()
 			if err != nil {
 				t.Logf("GetFileDetailProperties(%s) -> ERR: %s", p, formatRPCError(err))
@@ -592,7 +592,7 @@ func TestProbe1_FolderAPIs(t *testing.T) {
 		// GetMetaData
 		env.wait()
 		mCtx, mCancel := env.ctx(10 * time.Second)
-		meta, err := env.rpc.GetMetaData(mCtx, &clouddrive.FileRequest{Path: level1Path})
+		meta, err := env.rpc.GetMetaData(mCtx, &clouddrivepb.FileRequest{Path: level1Path})
 		mCancel()
 		if err != nil {
 			t.Logf("GetMetaData(%s) -> ERR: %s", level1Path, formatRPCError(err))
@@ -603,7 +603,7 @@ func TestProbe1_FolderAPIs(t *testing.T) {
 		// GetSearchResults
 		env.wait()
 		sCtx, sCancel := env.ctx(15 * time.Second)
-		stream, err := env.rpc.GetSearchResults(sCtx, &clouddrive.SearchRequest{
+		stream, err := env.rpc.GetSearchResults(sCtx, &clouddrivepb.SearchRequest{
 			Path:         sandbox,
 			SearchFor:    "level1",
 			ForceRefresh: true,
@@ -612,7 +612,7 @@ func TestProbe1_FolderAPIs(t *testing.T) {
 		if err != nil {
 			t.Logf("GetSearchResults(%s, 'level1') -> ERR: %s", sandbox, formatRPCError(err))
 		} else {
-			var found []*clouddrive.CloudDriveFile
+			var found []*clouddrivepb.CloudDriveFile
 			for {
 				rep, rErr := stream.Recv()
 				if rErr == io.EOF {
@@ -634,7 +634,7 @@ func TestProbe1_FolderAPIs(t *testing.T) {
 		// DeleteFile 删除 level1
 		env.wait()
 		dCtx, dCancel := env.ctx(10 * time.Second)
-		delRes, err := env.rpc.DeleteFile(dCtx, &clouddrive.FileRequest{Path: level1Path})
+		delRes, err := env.rpc.DeleteFile(dCtx, &clouddrivepb.FileRequest{Path: level1Path})
 		dCancel()
 		if err != nil {
 			t.Logf("DeleteFile(%s) -> ERR: %s", level1Path, formatRPCError(err))
@@ -653,8 +653,8 @@ func TestProbe2_OfflineAddAPIs(t *testing.T) {
 	env := newProbeEnv(t)
 	sandbox, _ := env.createSandbox("offline_add")
 
-	t1 := loadTestTorrent(t, "./test_data/test1.torrent") // Hybrid V1 + V2
-	t2 := loadTestTorrent(t, "./test_data/test2.torrent") // V1 only
+	t1 := loadTestTorrent(t, "./testdata/test1.torrent") // Hybrid V1 + V2
+	t2 := loadTestTorrent(t, "./testdata/test2.torrent") // V1 only
 	pureV1Magnet := "magnet:?xt=urn:btih:" + t1.Hash
 
 	t.Logf("test1(Hybrid): hash=%s magnet=%s", t1.Hash, t1.MagnetURI)
@@ -672,7 +672,7 @@ func TestProbe2_OfflineAddAPIs(t *testing.T) {
 	for _, name := range []string{"dirA", "dirB"} {
 		env.wait()
 		ctx, cancel := env.ctx(10 * time.Second)
-		res, err := env.rpc.CreateFolder(ctx, &clouddrive.CreateFolderRequest{ParentPath: sandbox, FolderName: name})
+		res, err := env.rpc.CreateFolder(ctx, &clouddrivepb.CreateFolderRequest{ParentPath: sandbox, FolderName: name})
 		cancel()
 		if err != nil || !res.GetResult().GetSuccess() {
 			t.Fatalf("创建子目录 %s 失败: err=%s msg=%q", name, formatRPCError(err), res.GetResult().GetErrorMessage())
@@ -683,7 +683,7 @@ func TestProbe2_OfflineAddAPIs(t *testing.T) {
 		env.wait()
 		ctx, cancel := env.ctx(20 * time.Second)
 		defer cancel()
-		res, err := env.rpc.AddOfflineFiles(ctx, &clouddrive.AddOfflineFileRequest{
+		res, err := env.rpc.AddOfflineFiles(ctx, &clouddrivepb.AddOfflineFileRequest{
 			Urls:                 urls,
 			ToFolder:             toFolder,
 			CheckFolderAfterSecs: checkAfter,
@@ -730,7 +730,7 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 	dlDir := path.Join(sandbox, "dl")
 	env.wait()
 	cCtx, cCancel := env.ctx(10 * time.Second)
-	if res, err := env.rpc.CreateFolder(cCtx, &clouddrive.CreateFolderRequest{ParentPath: sandbox, FolderName: "dl"}); err != nil || !res.GetResult().GetSuccess() {
+	if res, err := env.rpc.CreateFolder(cCtx, &clouddrivepb.CreateFolderRequest{ParentPath: sandbox, FolderName: "dl"}); err != nil || !res.GetResult().GetSuccess() {
 		cCancel()
 		t.Fatalf("创建 dl 目录失败: err=%s msg=%q", formatRPCError(err), res.GetResult().GetErrorMessage())
 	}
@@ -746,7 +746,7 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 		targetMagnet = custom
 		targetHash = ti.Hash
 	} else {
-		ti := loadTestTorrent(t, "./test_data/test2.torrent")
+		ti := loadTestTorrent(t, "./testdata/test2.torrent")
 		targetMagnet = ti.MagnetURI
 		targetHash = ti.Hash
 	}
@@ -784,7 +784,7 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 	// 提交离线任务
 	env.wait()
 	addCtx, addCancel := env.ctx(20 * time.Second)
-	addRes, err := env.rpc.AddOfflineFiles(addCtx, &clouddrive.AddOfflineFileRequest{
+	addRes, err := env.rpc.AddOfflineFiles(addCtx, &clouddrivepb.AddOfflineFileRequest{
 		Urls:                 targetMagnet,
 		ToFolder:             dlDir,
 		CheckFolderAfterSecs: proto.Uint64(5),
@@ -802,7 +802,7 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 			for _, force := range []bool{false, true} {
 				env.wait()
 				ctx, cancel := env.ctx(15 * time.Second)
-				res, err := env.rpc.ListOfflineFilesByPath(ctx, &clouddrive.FileRequest{
+				res, err := env.rpc.ListOfflineFilesByPath(ctx, &clouddrivepb.FileRequest{
 					Path:         p,
 					ForceRefresh: proto.Bool(force),
 				})
@@ -830,7 +830,7 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 			for _, p := range pathCases {
 				env.wait()
 				ctx, cancel := env.ctx(15 * time.Second)
-				res, err := env.rpc.ListAllOfflineFiles(ctx, &clouddrive.OfflineFileListAllRequest{
+				res, err := env.rpc.ListAllOfflineFiles(ctx, &clouddrivepb.OfflineFileListAllRequest{
 					CloudName:      env.cloudName,
 					CloudAccountId: env.cloudAcctID,
 					Page:           page,
@@ -867,14 +867,14 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 		}
 	}
 
-	var matchedTask *clouddrive.OfflineFile
+	var matchedTask *clouddrivepb.OfflineFile
 	t.Run("3.2_PollTaskStatus", func(t *testing.T) {
 		start := time.Now()
 		deadline := start.Add(pollTimeout)
 		for attempt := 1; time.Now().Before(deadline); attempt++ {
 			env.wait()
 			ctx, cancel := env.ctx(15 * time.Second)
-			res, err := env.rpc.ListAllOfflineFiles(ctx, &clouddrive.OfflineFileListAllRequest{
+			res, err := env.rpc.ListAllOfflineFiles(ctx, &clouddrivepb.OfflineFileListAllRequest{
 				CloudName:      env.cloudName,
 				CloudAccountId: env.cloudAcctID,
 				Page:           0,
@@ -886,7 +886,7 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 				continue
 			}
 
-			var found *clouddrive.OfflineFile
+			var found *clouddrivepb.OfflineFile
 			for _, f := range res.GetOfflineFiles() {
 				if strings.EqualFold(f.GetInfoHash(), targetHash) {
 					found = f
@@ -900,8 +900,8 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 			}
 			matchedTask = found
 			t.Logf("[poll #%d %.1fs] %s", attempt, time.Since(start).Seconds(), formatOfflineFile(found))
-			if found.GetStatus() == clouddrive.OfflineFileStatus_OFFLINE_FINISHED ||
-				found.GetStatus() == clouddrive.OfflineFileStatus_OFFLINE_ERROR {
+			if found.GetStatus() == clouddrivepb.OfflineFileStatus_OFFLINE_FINISHED ||
+				found.GetStatus() == clouddrivepb.OfflineFileStatus_OFFLINE_ERROR {
 				break
 			}
 			time.Sleep(5 * time.Second)
@@ -921,7 +921,7 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 		// 3) SyncFileChangesFromCloud
 		env.wait()
 		syncCtx, syncCancel := env.ctx(15 * time.Second)
-		syncStats, syncErr := env.rpc.SyncFileChangesFromCloud(syncCtx, &clouddrive.FileRequest{Path: dlDir})
+		syncStats, syncErr := env.rpc.SyncFileChangesFromCloud(syncCtx, &clouddrivepb.FileRequest{Path: dlDir})
 		syncCancel()
 		if syncErr != nil {
 			t.Logf("SyncFileChangesFromCloud(%s) -> ERR: %s", dlDir, formatRPCError(syncErr))
@@ -955,7 +955,7 @@ func TestProbe3_ProgressAndDiscoveryAPIs(t *testing.T) {
 			guessPath := path.Join(dlDir, matchedTask.GetName())
 			env.wait()
 			fCtx, fCancel := env.ctx(10 * time.Second)
-			ff, fErr := env.rpc.FindFileByPath(fCtx, &clouddrive.FindFileByPathRequest{Path: guessPath})
+			ff, fErr := env.rpc.FindFileByPath(fCtx, &clouddrivepb.FindFileByPathRequest{Path: guessPath})
 			fCancel()
 			if fErr != nil {
 				t.Logf("FindFileByPath(%q) -> ERR: %s", guessPath, formatRPCError(fErr))
@@ -989,7 +989,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 	for _, name := range []string{"src", "dst"} {
 		env.wait()
 		ctx, cancel := env.ctx(10 * time.Second)
-		res, err := env.rpc.CreateFolder(ctx, &clouddrive.CreateFolderRequest{ParentPath: sandbox, FolderName: name})
+		res, err := env.rpc.CreateFolder(ctx, &clouddrivepb.CreateFolderRequest{ParentPath: sandbox, FolderName: name})
 		cancel()
 		if err != nil || !res.GetResult().GetSuccess() {
 			t.Fatalf("创建 %s 失败: err=%s msg=%q", name, formatRPCError(err), res.GetResult().GetErrorMessage())
@@ -1020,7 +1020,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 	t.Run("4.1_RenameFile", func(t *testing.T) {
 		env.wait()
 		ctx, cancel := env.ctx(15 * time.Second)
-		res, err := env.rpc.RenameFile(ctx, &clouddrive.RenameFileRequest{
+		res, err := env.rpc.RenameFile(ctx, &clouddrivepb.RenameFileRequest{
 			TheFilePath: f1,
 			NewName:     "ep01_renamed.txt",
 		})
@@ -1039,7 +1039,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 		// 同名冲突：把 ep02.txt 改名为已存在的 ep01_renamed.txt
 		env.wait()
 		cCtx, cCancel := env.ctx(15 * time.Second)
-		cRes, cErr := env.rpc.RenameFile(cCtx, &clouddrive.RenameFileRequest{
+		cRes, cErr := env.rpc.RenameFile(cCtx, &clouddrivepb.RenameFileRequest{
 			TheFilePath: f2,
 			NewName:     "ep01_renamed.txt",
 		})
@@ -1054,8 +1054,8 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 	t.Run("4.2_RenameFiles_Batch", func(t *testing.T) {
 		env.wait()
 		ctx, cancel := env.ctx(15 * time.Second)
-		res, err := env.rpc.RenameFiles(ctx, &clouddrive.RenameFilesRequest{
-			RenameFiles: []*clouddrive.RenameFileRequest{
+		res, err := env.rpc.RenameFiles(ctx, &clouddrivepb.RenameFilesRequest{
+			RenameFiles: []*clouddrivepb.RenameFileRequest{
 				{TheFilePath: f2, NewName: "ep02_batch.txt"},
 				{TheFilePath: f3, NewName: "ep03_batch.txt"},
 			},
@@ -1067,8 +1067,8 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 		// 部分失败：1 个有效 + 1 个不存在
 		env.wait()
 		pCtx, pCancel := env.ctx(15 * time.Second)
-		pRes, pErr := env.rpc.RenameFiles(pCtx, &clouddrive.RenameFilesRequest{
-			RenameFiles: []*clouddrive.RenameFileRequest{
+		pRes, pErr := env.rpc.RenameFiles(pCtx, &clouddrivepb.RenameFilesRequest{
+			RenameFiles: []*clouddrivepb.RenameFileRequest{
 				{TheFilePath: f2Batch, NewName: "ep02_partial.txt"},
 				{TheFilePath: path.Join(srcDir, "no_such_file.txt"), NewName: "ghost.txt"},
 			},
@@ -1090,7 +1090,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 		// 目标目录不存在
 		env.wait()
 		mCtx, mCancel := env.ctx(15 * time.Second)
-		mRes, mErr := env.rpc.MoveFile(mCtx, &clouddrive.MoveFileRequest{
+		mRes, mErr := env.rpc.MoveFile(mCtx, &clouddrivepb.MoveFileRequest{
 			TheFilePaths: []string{f1Renamed},
 			DestPath:     path.Join(sandbox, "dst_not_exist"),
 		})
@@ -1100,7 +1100,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 		// 正常移动 f1Renamed -> dstDir
 		env.wait()
 		okCtx, okCancel := env.ctx(15 * time.Second)
-		okRes, okErr := env.rpc.MoveFile(okCtx, &clouddrive.MoveFileRequest{
+		okRes, okErr := env.rpc.MoveFile(okCtx, &clouddrivepb.MoveFileRequest{
 			TheFilePaths: []string{f1Renamed},
 			DestPath:     dstDir,
 		})
@@ -1116,10 +1116,10 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 		t.Logf("[GetMergeTasks] err=%s count=%d", formatRPCError(mtErr), len(mtRes.GetMergeTasks()))
 
 		// 依次测试 3 种 ConflictPolicy：在 src 再建同名文件 ep01_renamed.txt 移向已有同名的 dstDir
-		policies := []clouddrive.MoveFileRequest_ConflictPolicy{
-			clouddrive.MoveFileRequest_Skip,
-			clouddrive.MoveFileRequest_Rename,
-			clouddrive.MoveFileRequest_Overwrite,
+		policies := []clouddrivepb.MoveFileRequest_ConflictPolicy{
+			clouddrivepb.MoveFileRequest_Skip,
+			clouddrivepb.MoveFileRequest_Rename,
+			clouddrivepb.MoveFileRequest_Overwrite,
 		}
 		for _, pol := range policies {
 			dupFile := env.createSmallFile(srcDir, "ep01_renamed.txt", "conflict content for "+pol.String())
@@ -1127,7 +1127,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 
 			env.wait()
 			pCtx, pCancel := env.ctx(15 * time.Second)
-			pRes, pErr := env.rpc.MoveFile(pCtx, &clouddrive.MoveFileRequest{
+			pRes, pErr := env.rpc.MoveFile(pCtx, &clouddrivepb.MoveFileRequest{
 				TheFilePaths:   []string{dupFile},
 				DestPath:       dstDir,
 				ConflictPolicy: pol.Enum(),
@@ -1143,10 +1143,10 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 				pol.String(), formatRPCError(pErr), pRes.GetSuccess(), pRes.GetErrorMessage(), dstNames)
 
 			// 如果 Skip 导致源文件仍留在 src，先清掉以免影响下一轮
-			if pol == clouddrive.MoveFileRequest_Skip {
+			if pol == clouddrivepb.MoveFileRequest_Skip {
 				env.wait()
 				dCtx, dCancel := env.ctx(10 * time.Second)
-				_, _ = env.rpc.DeleteFile(dCtx, &clouddrive.FileRequest{Path: dupFile})
+				_, _ = env.rpc.DeleteFile(dCtx, &clouddrivepb.FileRequest{Path: dupFile})
 				dCancel()
 			}
 		}
@@ -1156,7 +1156,7 @@ func TestProbe4_RenameAndMoveAPIs(t *testing.T) {
 	t.Run("4.4_DeleteFiles_Batch", func(t *testing.T) {
 		env.wait()
 		ctx, cancel := env.ctx(15 * time.Second)
-		res, err := env.rpc.DeleteFiles(ctx, &clouddrive.MultiFileRequest{
+		res, err := env.rpc.DeleteFiles(ctx, &clouddrivepb.MultiFileRequest{
 			Path: []string{f3Batch},
 		})
 		cancel()
@@ -1194,7 +1194,7 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 	t.Logf("[1. Check] 通过: savePath=%s cloudName=%s cloudAcctID=%s", dl.savePath, dl.cloudName, dl.cloudAcctID)
 
 	// 2. Add 发送种子到不存在的多级相对子目录（验证自动 CreateFolder + AddOfflineFiles）
-	ti := loadTestTorrent(t, "./test_data/test2.torrent")
+	ti := loadTestTorrent(t, "./testdata/test2.torrent")
 	hash, err := dl.Add(ctx, ti, "SPY x FAMILY/Season 3")
 	if err != nil {
 		t.Fatalf("Add 失败: %v", err)
@@ -1277,11 +1277,11 @@ func TestProbe5_CloudDriveDownloaderE2E(t *testing.T) {
 	renamedPath := path.Join(targetDir, newFileName)
 	t.Logf("[6. RenameFiles] 成功: %s -> %s", oldPath, renamedPath)
 
-	findByPath := func(p string) (*clouddrive.CloudDriveFile, error) {
+	findByPath := func(p string) (*clouddrivepb.CloudDriveFile, error) {
 		env.wait()
 		fCtx, fCancel := env.ctx(10 * time.Second)
 		defer fCancel()
-		return env.rpc.FindFileByPath(fCtx, &clouddrive.FindFileByPathRequest{Path: p})
+		return env.rpc.FindFileByPath(fCtx, &clouddrivepb.FindFileByPathRequest{Path: p})
 	}
 
 	// 验证改名并拍平后的文件确实存在

@@ -24,14 +24,20 @@
 
 ## 模块说明
 
-- **RSS 解析 `internal/rss`**：纯标准库叶子包，通过显式注入的 `Getter` 拉取并解析 RSS 2.0 XML，产出规范化的 `Feed` 与 `Item`（不耦合数据库模型）。
+- **RSS 解析 `internal/rss`**：纯标准库叶子包，通过显式注入的 `Getter` 拉取并解析 RSS 2.0 XML
+  - 通过解析 RSS 的数据, 判断是哪个网站(主要是 Mikan 和 AniBT, 这两个网站有额外信息), 其余的网站做正常解析
+  - RSS 分为:
+    - 只有一个字幕组和动漫的动画, 为非聚合类, 用户想要订阅指定的动画
+    - 有多个字幕组但只有一个动漫, 为聚合类, 通常这种不是用户的常见情况
+    - 有一个字幕组但有多个动漫, 为聚合类, 用户想要订阅一个字幕组的所有动漫
+    - 有多个字幕组和多个动漫, 为聚合类, 这是用户自己的订阅
 - **标题与元数据解析 `internal/parser`**：
   - 标题基础解析复用上游 `github.com/shinonomeow/AniTitleParser`（固定补丁目录 `./config/patches`）。
   - 提供零正则 Mikan 解析、TMDB 查询、本地路径解析，以及种子到番剧的多源聚合解析（`TorrentToBangumi`）与正则过滤（`FilterTorrent`）。
-- **刷新编排 `internal/refresh`**：拉取 RSS 对比新种子、调用 `parser` 识别与过滤新番剧、入库并提交下载任务。
+- **刷新编排 `internal/refresh`**：拉取 RSS 对比新种子、调用 `parser` 识别与过滤新番剧、入库并提交下载任务，同时提供周期性全量刷新定时任务（`Task`）。
 - **种子流水线 `internal/pipeline`**：以数据库 `Torrent.Status`（`pending` → `downloading` → `downloaded` → `completed` / `failed` / `disabled`）为单一事实来源，由 `Dispatcher`（容量背压与 10m 槽位让位）、`DownloadWatcher`（单协程防抖批量轮询）和 `RenamerWorker`（并发重命名与通知）三阶段协作推进；支持启动/热重载自动断点恢复、按 `failed_stage` 精准重试、关闭重命名时仍发送下载完成通知，以及删除/禁用时取消在途任务与 CAS 乐观更新。
-- **定时调度 `internal/scheduler` / `internal/task`**：按配置周期定时触发 RSS 刷新任务。
-- **种子下载 `internal/download`**：抽象下载器接口（支持 qBittorrent / CloudDrive / Alist），提供添加下载、批量状态列表、文件查询、移动与重命名。
+- **定时调度 `internal/scheduler`**：纯标准库定时调度器，按配置周期定时触发注册的任务（如 `refresh.Task`）。
+- **种子下载 `internal/download`**：抽象下载器接口（支持 qBittorrent / CloudDrive2），提供添加下载、批量状态列表、文件查询、移动与重命名；CloudDrive2 的 gRPC 生成代码收口在 `internal/download/clouddrivepb`。
 - **重命名 `internal/rename`**：根据番剧信息与解析出的集数生成标准文件名，跳过 `0.5` 特别篇并触发通知；关闭自动重命名时亦提供 `NotifyDownloaded` 发送下载完成通知。
 - **网络请求 `internal/network`**：基于标准库 `net/http` 与 `RoundTripper` 链，提供代理、按站点限速、429/5xx 指数退避重试、GET 内存缓存与 `singleflight` 去重。
 - **海报缓存 `internal/poster`**：负责海报下载（绕过 HTTP 内存缓存、图片魔数校验）与本地磁盘缓存（`./data/posters`，SHA-256 命名、原子落盘）。

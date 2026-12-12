@@ -1,4 +1,4 @@
-// Package download 提供下载客户端及各下载器实现（qBittorrent / CloudDrive / Alist / Mock）
+// Package download 提供下载客户端及各下载器实现（qBittorrent / CloudDrive / Mock）
 package download
 
 import (

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	clouddrive "goto-bangumi/gen"
 	"goto-bangumi/internal/conf"
+	"goto-bangumi/internal/download/clouddrivepb"
 
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
@@ -60,7 +60,7 @@ type cloudDriveOfflineMeta struct {
 // CloudDrive2 endpoint is the gRPC address, default port 19798.
 type CloudDriveDownloader struct {
 	conn        *grpc.ClientConn
-	rpc         clouddrive.CloudDriveFileSrvClient
+	rpc         clouddrivepb.CloudDriveFileSrvClient
 	config      *conf.DownloaderConfig
 	token       string
 	savePath    string
@@ -115,7 +115,7 @@ func (d *CloudDriveDownloader) Init(config *conf.DownloaderConfig) error {
 	d.cloudAcctID = ""
 	d.limiter.SetLimit(rate.Limit(cloudDriveDefaultQPS))
 	d.conn = conn
-	d.rpc = clouddrive.NewCloudDriveFileSrvClient(conn)
+	d.rpc = clouddrivepb.NewCloudDriveFileSrvClient(conn)
 
 	if oldConn != nil {
 		_ = oldConn.Close()
@@ -129,7 +129,7 @@ func (d *CloudDriveDownloader) Init(config *conf.DownloaderConfig) error {
 func (d *CloudDriveDownloader) dialOptions(cred grpc.DialOption) []grpc.DialOption {
 	serviceCfg := fmt.Sprintf(
 		`{"methodConfig":[{"name":[{"service":"%s"}],"timeout":"%ss"}]}`,
-		clouddrive.CloudDriveFileSrv_ServiceDesc.ServiceName,
+		clouddrivepb.CloudDriveFileSrv_ServiceDesc.ServiceName,
 		strconv.FormatFloat(d.rpcTimeout.Seconds(), 'f', -1, 64),
 	)
 	return []grpc.DialOption{
@@ -215,7 +215,7 @@ func (d *CloudDriveDownloader) Check(ctx context.Context) error {
 
 	// 优先通过 FindFileByPath 校验 SavePath 已存在并直接提取内嵌 CloudAPI
 	// 不自动创建 SavePath，要求用户预先创建目录以确认配置的是真正想要的目录（且不强依赖 Get Cloud APIs 权限）
-	f, err := d.rpc.FindFileByPath(ctx, &clouddrive.FindFileByPathRequest{
+	f, err := d.rpc.FindFileByPath(ctx, &clouddrivepb.FindFileByPathRequest{
 		Path: d.savePath,
 	})
 	if err != nil {
@@ -250,7 +250,7 @@ func (d *CloudDriveDownloader) Check(ctx context.Context) error {
 
 	// 可选：尝试通过 GetCloudAPIConfig 拿到 maxQueriesPerSecond（无 Get Cloud APIs 权限时保留默认限速）
 	var qps float64
-	cfg, err := d.rpc.GetCloudAPIConfig(ctx, &clouddrive.GetCloudAPIConfigRequest{
+	cfg, err := d.rpc.GetCloudAPIConfig(ctx, &clouddrivepb.GetCloudAPIConfigRequest{
 		CloudName: cloudName,
 		UserName:  userName,
 	})
@@ -282,7 +282,7 @@ func (d *CloudDriveDownloader) ensureFolder(ctx context.Context, fullPath string
 		return nil
 	}
 
-	res, err := d.rpc.CreateFolder(ctx, &clouddrive.CreateFolderRequest{
+	res, err := d.rpc.CreateFolder(ctx, &clouddrivepb.CreateFolderRequest{
 		ParentPath: parent,
 		FolderName: name,
 	})
@@ -306,7 +306,7 @@ func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo
 	}
 
 	targetFolder := d.resolvePath(savePath)
-	req := &clouddrive.AddOfflineFileRequest{
+	req := &clouddrivepb.AddOfflineFileRequest{
 		Urls:                 torrentInfo.MagnetURI,
 		ToFolder:             targetFolder,
 		CheckFolderAfterSecs: proto.Uint64(cloudDriveCheckFolderAfterSecs),
@@ -332,14 +332,14 @@ func (d *CloudDriveDownloader) Add(ctx context.Context, torrentInfo *TorrentInfo
 
 // listOfflineFiles 使用 ListAllOfflineFiles（1-based 分页）拉取离线任务列表，
 // 避免 ListOfflineFilesByPath 仅查单层目录或单页截断的问题，最多拉取前 cloudDriveMaxOfflinePages 页防止历史任务过多时无效翻页。
-func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context) ([]*clouddrive.OfflineFile, error) {
+func (d *CloudDriveDownloader) listOfflineFiles(ctx context.Context) ([]*clouddrivepb.OfflineFile, error) {
 	if d.cloudName == "" || d.cloudAcctID == "" {
 		return nil, fmt.Errorf("[CloudDrive2] cloud account info not initialized: call Check first")
 	}
 
-	var all []*clouddrive.OfflineFile
+	var all []*clouddrivepb.OfflineFile
 	for page := uint32(1); page <= cloudDriveMaxOfflinePages; page++ {
-		res, err := d.rpc.ListAllOfflineFiles(ctx, &clouddrive.OfflineFileListAllRequest{
+		res, err := d.rpc.ListAllOfflineFiles(ctx, &clouddrivepb.OfflineFileListAllRequest{
 			CloudName:      d.cloudName,
 			CloudAccountId: d.cloudAcctID,
 			Page:           page,
@@ -384,10 +384,10 @@ func (d *CloudDriveDownloader) ListTorrents(ctx context.Context) ([]*TorrentDown
 			ETA:      -1,
 		}
 		switch f.GetStatus() {
-		case clouddrive.OfflineFileStatus_OFFLINE_FINISHED:
+		case clouddrivepb.OfflineFileStatus_OFFLINE_FINISHED:
 			info.Status = DownloadStatusCompleted
 			info.ETA = 0
-		case clouddrive.OfflineFileStatus_OFFLINE_ERROR:
+		case clouddrivepb.OfflineFileStatus_OFFLINE_ERROR:
 			info.Status = DownloadStatusError
 		}
 		result = append(result, info)
@@ -443,7 +443,7 @@ func (d *CloudDriveDownloader) ListFiles(ctx context.Context, ref TorrentRef) ([
 	}
 
 	// 优先用 OfflineFile.FileId 精确匹配，其次回退按 Name 匹配
-	var target *clouddrive.CloudDriveFile
+	var target *clouddrivepb.CloudDriveFile
 	for _, entry := range entries {
 		if fileID != "" && entry.GetId() == fileID {
 			target = entry
@@ -491,8 +491,8 @@ func (d *CloudDriveDownloader) collectFiles(ctx context.Context, dirPath string)
 }
 
 // listSubFiles collects all file entries from the streaming GetSubFiles RPC.
-func (d *CloudDriveDownloader) listSubFiles(ctx context.Context, dirPath string, forceRefresh bool) ([]*clouddrive.CloudDriveFile, error) {
-	stream, err := d.rpc.GetSubFiles(ctx, &clouddrive.ListSubFileRequest{
+func (d *CloudDriveDownloader) listSubFiles(ctx context.Context, dirPath string, forceRefresh bool) ([]*clouddrivepb.CloudDriveFile, error) {
+	stream, err := d.rpc.GetSubFiles(ctx, &clouddrivepb.ListSubFileRequest{
 		Path:         dirPath,
 		ForceRefresh: forceRefresh,
 	})
@@ -500,7 +500,7 @@ func (d *CloudDriveDownloader) listSubFiles(ctx context.Context, dirPath string,
 		return nil, classifyGRPC(ctx, "CloudDrive2 GetSubFiles", err)
 	}
 
-	var all []*clouddrive.CloudDriveFile
+	var all []*clouddrivepb.CloudDriveFile
 	for {
 		reply, err := stream.Recv()
 		if err == io.EOF {
@@ -516,7 +516,7 @@ func (d *CloudDriveDownloader) listSubFiles(ctx context.Context, dirPath string,
 
 // moveFiles 执行 MoveFile RPC（调用方已确保 destPath 存在且路径已规范化）。
 func (d *CloudDriveDownloader) moveFiles(ctx context.Context, resolvedPaths []string, destPath string) error {
-	result, err := d.rpc.MoveFile(ctx, &clouddrive.MoveFileRequest{
+	result, err := d.rpc.MoveFile(ctx, &clouddrivepb.MoveFileRequest{
 		TheFilePaths: resolvedPaths,
 		DestPath:     destPath,
 	})
@@ -531,7 +531,7 @@ func (d *CloudDriveDownloader) moveFiles(ctx context.Context, resolvedPaths []st
 
 // removeEmptyDir 判空后删除空外壳目录（GetFileDetailProperties 递归统计文件数，无残留文件即可直接删最外层外壳；失败仅记 Warn）。
 func (d *CloudDriveDownloader) removeEmptyDir(ctx context.Context, dir string) {
-	props, err := d.rpc.GetFileDetailProperties(ctx, &clouddrive.FileRequest{Path: dir})
+	props, err := d.rpc.GetFileDetailProperties(ctx, &clouddrivepb.FileRequest{Path: dir})
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("[CloudDrive2] 检查目录是否为空失败，跳过清理", "dir", dir, "error", err)
@@ -542,7 +542,7 @@ func (d *CloudDriveDownloader) removeEmptyDir(ctx context.Context, dir string) {
 		return
 	}
 
-	res, err := d.rpc.DeleteFile(ctx, &clouddrive.FileRequest{Path: dir})
+	res, err := d.rpc.DeleteFile(ctx, &clouddrivepb.FileRequest{Path: dir})
 	if err != nil || !res.GetSuccess() {
 		if ctx.Err() == nil {
 			slog.Warn("[CloudDrive2] 删除空外壳目录失败", "dir", dir, "error", err, "message", res.GetErrorMessage())
@@ -581,7 +581,7 @@ func (d *CloudDriveDownloader) RenameFiles(ctx context.Context, ref TorrentRef, 
 
 		currentPath := fullOldPath
 		if oldName != plan.NewName {
-			result, err := d.rpc.RenameFile(ctx, &clouddrive.RenameFileRequest{
+			result, err := d.rpc.RenameFile(ctx, &clouddrivepb.RenameFileRequest{
 				TheFilePath: currentPath,
 				NewName:     plan.NewName,
 			})
@@ -639,7 +639,7 @@ func (d *CloudDriveDownloader) Delete(ctx context.Context, hashes []string) erro
 		return fmt.Errorf("[CloudDrive2] cloud account info not initialized: call Check first")
 	}
 
-	result, err := d.rpc.RemoveOfflineFiles(ctx, &clouddrive.RemoveOfflineFilesRequest{
+	result, err := d.rpc.RemoveOfflineFiles(ctx, &clouddrivepb.RemoveOfflineFilesRequest{
 		CloudName:      d.cloudName,
 		CloudAccountId: d.cloudAcctID,
 		InfoHashes:     hashes,

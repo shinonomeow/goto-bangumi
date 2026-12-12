@@ -4,7 +4,7 @@
 // - protoc             v7.36.2
 // source: clouddrive.proto
 
-package clouddrive
+package clouddrivepb
 
 import (
 	context "context"

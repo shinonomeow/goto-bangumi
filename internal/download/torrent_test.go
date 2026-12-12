@@ -19,14 +19,14 @@ func TestParseTorrent(t *testing.T) {
 	}{
 		{
 			name:     "Hybrid torrent (V1 + V2)",
-			filePath: "./test_data/test1.torrent",
+			filePath: "./testdata/test1.torrent",
 			wantName: "[樱桃花字幕组] Rock wa Lady no Tashinami deshite - 02（1080P） [B7ADB92B].mp4",
 			wantHash: "32587df888ce2b3f7d9df67854ea10e50153a55c",
 			wantErr:  false,
 		},
 		{
 			name:     "V1 only torrent",
-			filePath: "./test_data/test2.torrent",
+			filePath: "./testdata/test2.torrent",
 			wantName: "[Skymoon-Raws] SPY×FAMILY Season 3 - 41 [ViuTV][WEB-DL][CHT][SRT][1080p][AVC AAC].mkv",
 			wantHash: "7a34f9ba65b362c424524057882357e191368f2e",
 			wantErr:  false,

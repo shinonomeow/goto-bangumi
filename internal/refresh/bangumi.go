@@ -3,8 +3,10 @@ package refresh
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/database"
@@ -92,6 +94,40 @@ func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torren
 		return nil
 	}
 	return newTorrents
+}
+
+// RefreshAll 依次刷新数据库中所有启用的 RSS 源。
+// gap > 0 时在相邻 RSS 源之间等待指定间隔以降低短时间请求压力（支持 ctx 取消及时打断）。
+func (r *Refresher) RefreshAll(ctx context.Context, enqueuer TorrentEnqueuer, gap time.Duration) error {
+	rssList, err := r.db.RSS.ListActive(ctx)
+	if err != nil {
+		return fmt.Errorf("[refresh] 获取活跃 RSS 列表失败: %w", err)
+	}
+
+	slog.Debug("[refresh] 开始刷新活跃 RSS", "数量", len(rssList))
+	for i, item := range rssList {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		slog.Debug("[refresh] 刷新 RSS 源", "名称", item.Name, "URL", item.Link)
+		// 先发现新番再入队下载（同一 RSS 源与手动刷新自动互斥）
+		r.RefreshFeed(ctx, item, enqueuer)
+
+		if gap > 0 && i < len(rssList)-1 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			timer := time.NewTimer(gap)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	slog.Debug("[refresh] RSS 刷新完成")
+	return nil
 }
 
 // RefreshFeed 串行执行单个 RSS 源的新番发现与新种子入队（同 URL 自动互斥防重入）。

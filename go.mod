@@ -7,7 +7,6 @@ require (
 	github.com/glebarez/sqlite v1.11.0
 	github.com/ilyakaznacheev/cleanenv v1.5.0
 	github.com/shinonomeow/AniTitleParser v0.0.0-20261201054550-5875ea12b257
-	golang.org/x/net v0.51.0
 	golang.org/x/sync v0.20.0
 	golang.org/x/time v0.6.0
 	google.golang.org/grpc v1.81.1
@@ -27,6 +26,7 @@ require (
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rogpeppe/go-internal v1.11.0 // indirect
+	golang.org/x/net v0.51.0 // indirect
 	golang.org/x/sys v0.42.0 // indirect
 	golang.org/x/text v0.34.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa // indirect

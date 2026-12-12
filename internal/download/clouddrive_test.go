@@ -16,8 +16,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	clouddrive "goto-bangumi/gen"
 	"goto-bangumi/internal/apperrors"
+	"goto-bangumi/internal/download/clouddrivepb"
 )
 
 type recordedRename struct {
@@ -31,7 +31,7 @@ type recordedMove struct {
 }
 
 type stubCloudDriveRenameRPC struct {
-	clouddrive.CloudDriveFileSrvClient
+	clouddrivepb.CloudDriveFileSrvClient
 
 	renames     []recordedRename
 	moves       []recordedMove
@@ -42,7 +42,7 @@ type stubCloudDriveRenameRPC struct {
 	deleteErr   error
 }
 
-func (s *stubCloudDriveRenameRPC) RenameFile(ctx context.Context, in *clouddrive.RenameFileRequest, _ ...grpc.CallOption) (*clouddrive.FileOperationResult, error) {
+func (s *stubCloudDriveRenameRPC) RenameFile(ctx context.Context, in *clouddrivepb.RenameFileRequest, _ ...grpc.CallOption) (*clouddrivepb.FileOperationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
@@ -54,13 +54,13 @@ func (s *stubCloudDriveRenameRPC) RenameFile(ctx context.Context, in *clouddrive
 		newName: in.GetNewName(),
 	})
 	newFull := path.Join(path.Dir(in.GetTheFilePath()), in.GetNewName())
-	return &clouddrive.FileOperationResult{
+	return &clouddrivepb.FileOperationResult{
 		Success:         true,
 		ResultFilePaths: []string{newFull},
 	}, nil
 }
 
-func (s *stubCloudDriveRenameRPC) MoveFile(ctx context.Context, in *clouddrive.MoveFileRequest, _ ...grpc.CallOption) (*clouddrive.FileOperationResult, error) {
+func (s *stubCloudDriveRenameRPC) MoveFile(ctx context.Context, in *clouddrivepb.MoveFileRequest, _ ...grpc.CallOption) (*clouddrivepb.FileOperationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
@@ -68,10 +68,10 @@ func (s *stubCloudDriveRenameRPC) MoveFile(ctx context.Context, in *clouddrive.M
 		paths: append([]string(nil), in.GetTheFilePaths()...),
 		dest:  in.GetDestPath(),
 	})
-	return &clouddrive.FileOperationResult{Success: true}, nil
+	return &clouddrivepb.FileOperationResult{Success: true}, nil
 }
 
-func (s *stubCloudDriveRenameRPC) GetFileDetailProperties(ctx context.Context, in *clouddrive.FileRequest, _ ...grpc.CallOption) (*clouddrive.FileDetailProperties, error) {
+func (s *stubCloudDriveRenameRPC) GetFileDetailProperties(ctx context.Context, in *clouddrivepb.FileRequest, _ ...grpc.CallOption) (*clouddrivepb.FileDetailProperties, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
@@ -79,13 +79,13 @@ func (s *stubCloudDriveRenameRPC) GetFileDetailProperties(ctx context.Context, i
 		return nil, s.propErr
 	}
 	c := s.propCounts[in.GetPath()]
-	return &clouddrive.FileDetailProperties{
+	return &clouddrivepb.FileDetailProperties{
 		TotalFileCount:   c[0],
 		TotalFolderCount: c[1],
 	}, nil
 }
 
-func (s *stubCloudDriveRenameRPC) DeleteFile(ctx context.Context, in *clouddrive.FileRequest, _ ...grpc.CallOption) (*clouddrive.FileOperationResult, error) {
+func (s *stubCloudDriveRenameRPC) DeleteFile(ctx context.Context, in *clouddrivepb.FileRequest, _ ...grpc.CallOption) (*clouddrivepb.FileOperationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
@@ -93,7 +93,7 @@ func (s *stubCloudDriveRenameRPC) DeleteFile(ctx context.Context, in *clouddrive
 		return nil, s.deleteErr
 	}
 	s.deletes = append(s.deletes, in.GetPath())
-	return &clouddrive.FileOperationResult{Success: true}, nil
+	return &clouddrivepb.FileOperationResult{Success: true}, nil
 }
 
 func newStubCloudDrive(rpc *stubCloudDriveRenameRPC) *CloudDriveDownloader {
@@ -108,14 +108,14 @@ func newStubCloudDrive(rpc *stubCloudDriveRenameRPC) *CloudDriveDownloader {
 // testGRPCCloudDriveServer 通过内存 bufconn 提供真实 gRPC 服务端，用于验证
 // WithDefaultServiceConfig 超时与 Unary/Stream Interceptor（鉴权、限速）的端到端行为。
 type testGRPCCloudDriveServer struct {
-	clouddrive.UnimplementedCloudDriveFileSrvServer
+	clouddrivepb.UnimplementedCloudDriveFileSrvServer
 
 	mu         sync.Mutex
 	unaryAuth  string
 	streamAuth string
 }
 
-func (s *testGRPCCloudDriveServer) FindFileByPath(ctx context.Context, in *clouddrive.FindFileByPathRequest) (*clouddrive.CloudDriveFile, error) {
+func (s *testGRPCCloudDriveServer) FindFileByPath(ctx context.Context, in *clouddrivepb.FindFileByPathRequest) (*clouddrivepb.CloudDriveFile, error) {
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
 		if vals := md.Get("authorization"); len(vals) > 0 {
 			s.mu.Lock()
@@ -123,23 +123,23 @@ func (s *testGRPCCloudDriveServer) FindFileByPath(ctx context.Context, in *cloud
 			s.mu.Unlock()
 		}
 	}
-	return &clouddrive.CloudDriveFile{
+	return &clouddrivepb.CloudDriveFile{
 		FullPathName:       in.GetPath(),
 		IsDirectory:        true,
 		CanOfflineDownload: true,
-		CloudAPI: &clouddrive.CloudAPI{
+		CloudAPI: &clouddrivepb.CloudAPI{
 			Name:     "115open",
 			UserName: "uid-1",
 		},
 	}, nil
 }
 
-func (s *testGRPCCloudDriveServer) ListAllOfflineFiles(ctx context.Context, _ *clouddrive.OfflineFileListAllRequest) (*clouddrive.OfflineFileListAllResult, error) {
+func (s *testGRPCCloudDriveServer) ListAllOfflineFiles(ctx context.Context, _ *clouddrivepb.OfflineFileListAllRequest) (*clouddrivepb.OfflineFileListAllResult, error) {
 	<-ctx.Done()
 	return nil, status.FromContextError(ctx.Err()).Err()
 }
 
-func (s *testGRPCCloudDriveServer) GetSubFiles(_ *clouddrive.ListSubFileRequest, stream clouddrive.CloudDriveFileSrv_GetSubFilesServer) error {
+func (s *testGRPCCloudDriveServer) GetSubFiles(_ *clouddrivepb.ListSubFileRequest, stream clouddrivepb.CloudDriveFileSrv_GetSubFilesServer) error {
 	if md, ok := metadata.FromIncomingContext(stream.Context()); ok {
 		if vals := md.Get("authorization"); len(vals) > 0 {
 			s.mu.Lock()
@@ -155,7 +155,7 @@ func TestCloudDriveDownloader_RPCTimeoutAndInterceptor(t *testing.T) {
 	lis := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
 	backend := &testGRPCCloudDriveServer{}
-	clouddrive.RegisterCloudDriveFileSrvServer(srv, backend)
+	clouddrivepb.RegisterCloudDriveFileSrvServer(srv, backend)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(func() {
 		srv.Stop()
@@ -180,7 +180,7 @@ func TestCloudDriveDownloader_RPCTimeoutAndInterceptor(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	dl.conn = conn
-	dl.rpc = clouddrive.NewCloudDriveFileSrvClient(conn)
+	dl.rpc = clouddrivepb.NewCloudDriveFileSrvClient(conn)
 
 	// 1. Unary interceptor 注入 Bearer token，Check 正常通过
 	if err := dl.Check(context.Background()); err != nil {
@@ -415,16 +415,16 @@ func TestCloudDriveDownloader_RenameFilesIgnoresCleanupPermissionError(t *testin
 }
 
 type stubCloudDriveCheckRPC struct {
-	clouddrive.CloudDriveFileSrvClient
+	clouddrivepb.CloudDriveFileSrvClient
 
 	mu               sync.Mutex
-	file             *clouddrive.CloudDriveFile
+	file             *clouddrivepb.CloudDriveFile
 	findErr          error
 	cfgHits          int
 	createFolderHits int
 }
 
-func (s *stubCloudDriveCheckRPC) FindFileByPath(_ context.Context, _ *clouddrive.FindFileByPathRequest, _ ...grpc.CallOption) (*clouddrive.CloudDriveFile, error) {
+func (s *stubCloudDriveCheckRPC) FindFileByPath(_ context.Context, _ *clouddrivepb.FindFileByPathRequest, _ ...grpc.CallOption) (*clouddrivepb.CloudDriveFile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.findErr != nil {
@@ -433,29 +433,29 @@ func (s *stubCloudDriveCheckRPC) FindFileByPath(_ context.Context, _ *clouddrive
 	return s.file, nil
 }
 
-func (s *stubCloudDriveCheckRPC) CreateFolder(_ context.Context, _ *clouddrive.CreateFolderRequest, _ ...grpc.CallOption) (*clouddrive.CreateFolderResult, error) {
+func (s *stubCloudDriveCheckRPC) CreateFolder(_ context.Context, _ *clouddrivepb.CreateFolderRequest, _ ...grpc.CallOption) (*clouddrivepb.CreateFolderResult, error) {
 	s.mu.Lock()
 	s.createFolderHits++
 	s.mu.Unlock()
-	return &clouddrive.CreateFolderResult{
-		Result: &clouddrive.FileOperationResult{Success: true},
+	return &clouddrivepb.CreateFolderResult{
+		Result: &clouddrivepb.FileOperationResult{Success: true},
 	}, nil
 }
 
-func (s *stubCloudDriveCheckRPC) GetCloudAPIConfig(_ context.Context, _ *clouddrive.GetCloudAPIConfigRequest, _ ...grpc.CallOption) (*clouddrive.CloudAPIConfig, error) {
+func (s *stubCloudDriveCheckRPC) GetCloudAPIConfig(_ context.Context, _ *clouddrivepb.GetCloudAPIConfigRequest, _ ...grpc.CallOption) (*clouddrivepb.CloudAPIConfig, error) {
 	s.mu.Lock()
 	s.cfgHits++
 	s.mu.Unlock()
-	return &clouddrive.CloudAPIConfig{MaxQueriesPerSecond: 5}, nil
+	return &clouddrivepb.CloudAPIConfig{MaxQueriesPerSecond: 5}, nil
 }
 
 func TestCloudDriveDownloader_CheckInitializesOnceAndIsReadOnlyAfterwards(t *testing.T) {
 	rpc := &stubCloudDriveCheckRPC{
-		file: &clouddrive.CloudDriveFile{
+		file: &clouddrivepb.CloudDriveFile{
 			FullPathName:       "/115open/Bangumi",
 			IsDirectory:        true,
 			CanOfflineDownload: true,
-			CloudAPI: &clouddrive.CloudAPI{
+			CloudAPI: &clouddrivepb.CloudAPI{
 				Name:     "115open",
 				UserName: "uid-1",
 			},
@@ -480,11 +480,11 @@ func TestCloudDriveDownloader_CheckInitializesOnceAndIsReadOnlyAfterwards(t *tes
 
 	// 2. 运行期并发再次 Check 与 resolvePath，应只读不改写字段且无 data race
 	rpc.mu.Lock()
-	rpc.file = &clouddrive.CloudDriveFile{
+	rpc.file = &clouddrivepb.CloudDriveFile{
 		FullPathName:       "/115open/Changed",
 		IsDirectory:        true,
 		CanOfflineDownload: true,
-		CloudAPI: &clouddrive.CloudAPI{
+		CloudAPI: &clouddrivepb.CloudAPI{
 			Name:     "other",
 			UserName: "uid-2",
 		},
@@ -536,7 +536,7 @@ func TestCloudDriveDownloader_CheckRequiresExistingSavePath(t *testing.T) {
 
 func TestCloudDriveDownloader_ListFilesReturnsErrorWhenMissing(t *testing.T) {
 	rpc := &fakeCloudDriveRPC{
-		subReplies: map[string][]*clouddrive.SubFilesReply{
+		subReplies: map[string][]*clouddrivepb.SubFilesReply{
 			"/115open/Bangumi/TestAnime/Season 1": {
 				{SubFiles: nil},
 			},

@@ -12,9 +12,9 @@ import (
 
 	"google.golang.org/grpc"
 
-	clouddrive "goto-bangumi/gen"
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/conf"
+	"goto-bangumi/internal/download/clouddrivepb"
 	"goto-bangumi/internal/network"
 )
 
@@ -317,11 +317,11 @@ func TestQBittorrentDownloader_ListFilesAndRenameFiles(t *testing.T) {
 
 type fakeSubFilesStream struct {
 	grpc.ClientStream
-	replies []*clouddrive.SubFilesReply
+	replies []*clouddrivepb.SubFilesReply
 	idx     int
 }
 
-func (s *fakeSubFilesStream) Recv() (*clouddrive.SubFilesReply, error) {
+func (s *fakeSubFilesStream) Recv() (*clouddrivepb.SubFilesReply, error) {
 	if s.idx >= len(s.replies) {
 		return nil, io.EOF
 	}
@@ -331,42 +331,42 @@ func (s *fakeSubFilesStream) Recv() (*clouddrive.SubFilesReply, error) {
 }
 
 type fakeCloudDriveRPC struct {
-	clouddrive.CloudDriveFileSrvClient
-	listPages  map[uint32]*clouddrive.OfflineFileListAllResult
+	clouddrivepb.CloudDriveFileSrvClient
+	listPages  map[uint32]*clouddrivepb.OfflineFileListAllResult
 	listCalls  atomic.Int32
-	subReplies map[string][]*clouddrive.SubFilesReply
+	subReplies map[string][]*clouddrivepb.SubFilesReply
 }
 
-func (f *fakeCloudDriveRPC) ListAllOfflineFiles(_ context.Context, in *clouddrive.OfflineFileListAllRequest, _ ...grpc.CallOption) (*clouddrive.OfflineFileListAllResult, error) {
+func (f *fakeCloudDriveRPC) ListAllOfflineFiles(_ context.Context, in *clouddrivepb.OfflineFileListAllRequest, _ ...grpc.CallOption) (*clouddrivepb.OfflineFileListAllResult, error) {
 	f.listCalls.Add(1)
 	if res, ok := f.listPages[in.GetPage()]; ok {
 		return res, nil
 	}
-	return &clouddrive.OfflineFileListAllResult{PageNo: in.GetPage(), PageCount: in.GetPage()}, nil
+	return &clouddrivepb.OfflineFileListAllResult{PageNo: in.GetPage(), PageCount: in.GetPage()}, nil
 }
 
-func (f *fakeCloudDriveRPC) GetSubFiles(_ context.Context, in *clouddrive.ListSubFileRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[clouddrive.SubFilesReply], error) {
+func (f *fakeCloudDriveRPC) GetSubFiles(_ context.Context, in *clouddrivepb.ListSubFileRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[clouddrivepb.SubFilesReply], error) {
 	return &fakeSubFilesStream{replies: f.subReplies[in.GetPath()]}, nil
 }
 
 func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 	rpc := &fakeCloudDriveRPC{
-		listPages: map[uint32]*clouddrive.OfflineFileListAllResult{
+		listPages: map[uint32]*clouddrivepb.OfflineFileListAllResult{
 			1: {
 				PageNo:    1,
 				PageCount: 5, // 验证最多只拉 cloudDriveMaxOfflinePages (2) 页
-				OfflineFiles: []*clouddrive.OfflineFile{
+				OfflineFiles: []*clouddrivepb.OfflineFile{
 					{
 						InfoHash:    "AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555",
 						Name:        "[ANi] 中间态100% - 01.mkv",
-						Status:      clouddrive.OfflineFileStatus_OFFLINE_DOWNLOADING,
+						Status:      clouddrivepb.OfflineFileStatus_OFFLINE_DOWNLOADING,
 						PercendDone: 100.0, // 115open 实测会出现 100% 但仍为 DOWNLOADING
 					},
 					{
 						InfoHash:    "1111222233334444555566667777888899990000",
 						Name:        "[ANi] 已完成 - 02.mkv",
 						FileId:      "fid-done-1",
-						Status:      clouddrive.OfflineFileStatus_OFFLINE_FINISHED,
+						Status:      clouddrivepb.OfflineFileStatus_OFFLINE_FINISHED,
 						PercendDone: 100.0,
 					},
 				},
@@ -374,30 +374,30 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 			2: {
 				PageNo:    2,
 				PageCount: 5,
-				OfflineFiles: []*clouddrive.OfflineFile{
+				OfflineFiles: []*clouddrivepb.OfflineFile{
 					{
 						InfoHash: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
 						Name:     "[ANi] 离线失败 - 03.mkv",
-						Status:   clouddrive.OfflineFileStatus_OFFLINE_ERROR,
+						Status:   clouddrivepb.OfflineFileStatus_OFFLINE_ERROR,
 					},
 				},
 			},
 			3: {
 				PageNo:    3,
 				PageCount: 5,
-				OfflineFiles: []*clouddrive.OfflineFile{
+				OfflineFiles: []*clouddrivepb.OfflineFile{
 					{
 						InfoHash: "shouldnotbereached0000000000000000000000",
 						Name:     "page 3 task",
-						Status:   clouddrive.OfflineFileStatus_OFFLINE_FINISHED,
+						Status:   clouddrivepb.OfflineFileStatus_OFFLINE_FINISHED,
 					},
 				},
 			},
 		},
-		subReplies: map[string][]*clouddrive.SubFilesReply{
+		subReplies: map[string][]*clouddrivepb.SubFilesReply{
 			"/115open/Bangumi/TestAnime/Season 1": {
 				{
-					SubFiles: []*clouddrive.CloudDriveFile{
+					SubFiles: []*clouddrivepb.CloudDriveFile{
 						{
 							Id:           "fid-done-1",
 							Name:         "[ANi] 已完成 - 02.mkv",
@@ -409,7 +409,7 @@ func TestCloudDriveDownloader_ListTorrentsAndMetaCache(t *testing.T) {
 			},
 			"/115open/Bangumi/TestAnime/Season 1/[ANi] 已完成 - 02.mkv": {
 				{
-					SubFiles: []*clouddrive.CloudDriveFile{
+					SubFiles: []*clouddrivepb.CloudDriveFile{
 						{
 							Id:           "fid-file-1",
 							Name:         "[ANi] 已完成 - 02.mkv",

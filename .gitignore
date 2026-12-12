@@ -1,9 +1,9 @@
 *.py
-config
-data
-.claude
+/config/
+/data/
+/.claude/
 .zed/
-module
+/module/
 .worktrees/
 .DS_Store
 

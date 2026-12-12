@@ -3,7 +3,7 @@ syntax = "proto3";
 package clouddrive;
 
 option csharp_namespace = "CloudDriveSrv.Protos";
-option go_package = "goto-bangumi/gen;clouddrive";
+option go_package = "goto-bangumi/internal/download/clouddrivepb";
 
 import "google/protobuf/timestamp.proto";
 import "google/protobuf/empty.proto";

@@ -4,7 +4,7 @@
 // 	protoc        v7.36.2
 // source: clouddrive.proto
 
-package clouddrive
+package clouddrivepb
 
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -31685,7 +31685,7 @@ const file_clouddrive_proto_rawDesc = "" +
 	"\x11LoadArchiveFolder\x12\x17.clouddrive.FileRequest\x1a\x19.clouddrive.ArchiveFolder\"\x00\x12H\n" +
 	"\x13UnloadArchiveFolder\x12\x17.clouddrive.FileRequest\x1a\x16.google.protobuf.Empty\"\x00\x12H\n" +
 	"\x13RemoveArchiveFolder\x12\x17.clouddrive.FileRequest\x1a\x16.google.protobuf.Empty\"\x00:8\n" +
-	"\aversion\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x01(\tR\aversionB=\x8a\xb5\x18\x051.2.0Z\x1bgoto-bangumi/gen;clouddrive\xaa\x02\x14CloudDriveSrv.Protosb\x06proto3"
+	"\aversion\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x01(\tR\aversionBM\x8a\xb5\x18\x051.2.0Z+goto-bangumi/internal/download/clouddrivepb\xaa\x02\x14CloudDriveSrv.Protosb\x06proto3"
 
 var (
 	file_clouddrive_proto_rawDescOnce sync.Once

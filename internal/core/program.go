@@ -23,7 +23,6 @@ import (
 	"goto-bangumi/internal/rename"
 	"goto-bangumi/internal/rss"
 	"goto-bangumi/internal/scheduler"
-	"goto-bangumi/internal/task"
 )
 
 const (
@@ -157,17 +156,7 @@ func (p *Program) RefreshAllRSS(ctx context.Context) error {
 	if rt == nil || rt.refresher == nil || rt.pipeline == nil {
 		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
 	}
-	rssList, err := p.db.RSS.ListActive(ctx)
-	if err != nil {
-		return fmt.Errorf("[program] 获取活跃 RSS 列表失败: %w", err)
-	}
-	for _, item := range rssList {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		rt.refresher.RefreshFeed(ctx, item, rt.pipeline)
-	}
-	return nil
+	return rt.refresher.RefreshAll(ctx, rt.pipeline, 0)
 }
 
 // RefreshRSS 立即使用当前运行代次刷新单个 RSS 订阅。
@@ -502,7 +491,7 @@ func (p *Program) buildRuntime(cfg *conf.Config) (*runtime, error) {
 
 	// 创建调度器并注册定时任务
 	sched := scheduler.New()
-	sched.AddTask(task.NewRSSRefreshTask(cfg.Program, pipe, p.db, refresher))
+	sched.AddTask(refresh.NewTask(time.Duration(cfg.Program.RssTime)*time.Second, refresher, pipe))
 
 	return &runtime{
 		downloader: downloader,

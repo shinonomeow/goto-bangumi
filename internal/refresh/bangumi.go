@@ -71,10 +71,14 @@ func (r *Refresher) bangumiParser() *parser.Parser {
 func rssItemsToTorrents(items []rss.Item) []*model.Torrent {
 	torrents := make([]*model.Torrent, 0, len(items))
 	for _, item := range items {
+		var homepage string
+		if item.Mikan != nil {
+			homepage = item.Mikan.Homepage
+		}
 		torrents = append(torrents, &model.Torrent{
 			Name:     item.Title,
 			Link:     item.TorrentURL,
-			Homepage: item.Homepage,
+			Homepage: homepage,
 		})
 	}
 	return torrents

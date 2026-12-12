@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -576,6 +577,9 @@ func TestRSSEndpoints(t *testing.T) {
 	if len(list) != 1 || list[0].Name != "Mikan Project - 我的番组" || !list[0].Enabled {
 		t.Fatalf("unexpected rss list: %+v", list)
 	}
+	if list[0].Source != string(rss.SourceMikan) || list[0].Scope != string(rss.ScopeMulti) || !list[0].Aggregate {
+		t.Fatalf("unexpected rss source/scope/aggregate: %+v", list[0])
+	}
 	rssID := list[0].ID
 
 	// 3. Get RSS torrents（并合并数据库已完成状态）
@@ -636,6 +640,123 @@ func TestRSSEndpoints(t *testing.T) {
 	remaining, _ := env.db.RSS.List(context.Background())
 	if len(remaining) != 0 {
 		t.Fatalf("expected 0 RSS after delete, got %d", len(remaining))
+	}
+}
+
+func TestAddRSS_AutoDetectSourceAndScope(t *testing.T) {
+	env := newAPITestEnv(t)
+	_, cookie := env.login("adminadmin")
+
+	cases := []struct {
+		name          string
+		url           string
+		reqAggregate  bool
+		xml           string
+		wantSource    rss.Source
+		wantScope     rss.Scope
+		wantAggregate bool
+	}{
+		{
+			name:         "Mikan 单番单组自动判为非聚合",
+			url:          "https://mikanani.me/RSS/Bangumi?bangumiId=4059&subgroupid=370",
+			reqAggregate: true,
+			xml: `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Mikan Project - FX战士久留美</title></channel></rss>`,
+			wantSource:    rss.SourceMikan,
+			wantScope:     rss.ScopeBangumiSubgroup,
+			wantAggregate: false,
+		},
+		{
+			name:         "Mikan 单番多组自动判为聚合",
+			url:          "https://mikanani.me/RSS/Bangumi?bangumiId=4059",
+			reqAggregate: false,
+			xml: `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>Mikan Project - FX战士久留美</title></channel></rss>`,
+			wantSource:    rss.SourceMikan,
+			wantScope:     rss.ScopeBangumi,
+			wantAggregate: true,
+		},
+		{
+			name:         "AniBT 单番单组自动判为非聚合",
+			url:          "https://anibt.net/rss/anime.xml?bgmId=622288&groupSlug=sakurato",
+			reqAggregate: true,
+			xml: `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>桜都字幕组 · FX战士久留美</title><description>AniBT RSS feed for bgmId 622288 from sakurato</description></channel></rss>`,
+			wantSource:    rss.SourceAniBT,
+			wantScope:     rss.ScopeBangumiSubgroup,
+			wantAggregate: false,
+		},
+		{
+			name:         "AniBT 多番单组自动判为聚合",
+			url:          "https://anibt.net/rss/group/ani.xml",
+			reqAggregate: false,
+			xml: `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>ANi · AniBT</title><description>Latest releases by ANi</description></channel></rss>`,
+			wantSource:    rss.SourceAniBT,
+			wantScope:     rss.ScopeSubgroup,
+			wantAggregate: true,
+		},
+		{
+			name:         "通用站点未知类型自动判为聚合",
+			url:          "https://nyaa.si/?page=rss",
+			reqAggregate: false,
+			xml: `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Nyaa - Home - Torrent File RSS</title></channel></rss>`,
+			wantSource:    rss.SourceUnknown,
+			wantScope:     rss.ScopeUnknown,
+			wantAggregate: true,
+		},
+	}
+
+	for _, tc := range cases {
+		env.rssGetter.feeds[tc.url] = []byte(tc.xml)
+		rec := env.doJSON(http.MethodPost, "/api/v1/rss/add", cookie, rssDTO{
+			URL:       tc.url,
+			Aggregate: tc.reqAggregate,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: POST /rss/add = %d, body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+
+		got, err := env.db.RSS.GetByURL(context.Background(), tc.url)
+		if err != nil {
+			t.Fatalf("%s: GetByURL error = %v", tc.name, err)
+		}
+		if got.Source != string(tc.wantSource) {
+			t.Errorf("%s: Source = %q, want %q", tc.name, got.Source, tc.wantSource)
+		}
+		if got.Scope != string(tc.wantScope) {
+			t.Errorf("%s: Scope = %q, want %q", tc.name, got.Scope, tc.wantScope)
+		}
+		if got.Aggregate != tc.wantAggregate {
+			t.Errorf("%s: Aggregate = %v, want %v", tc.name, got.Aggregate, tc.wantAggregate)
+		}
+	}
+
+	// 更新 RSS URL 时应重新识别 Source / Scope / Aggregate
+	target, err := env.db.RSS.GetByURL(context.Background(), "https://nyaa.si/?page=rss")
+	if err != nil {
+		t.Fatalf("GetByURL nyaa error = %v", err)
+	}
+	const newURL = "https://anibt.net/rss/subscriptions.xml?key=test"
+	env.rssGetter.feeds[newURL] = []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>AniBT Subscriptions</title></channel></rss>`)
+	rec := env.doJSON(http.MethodPatch, "/api/v1/rss/update/"+strconv.Itoa(int(target.ID)), cookie, rssDTO{
+		Name:      "My AniBT",
+		URL:       newURL,
+		Aggregate: false,
+		Parser:    "tmdb",
+		Enabled:   true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /rss/update = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	updated, err := env.db.RSS.GetByID(context.Background(), target.ID)
+	if err != nil {
+		t.Fatalf("GetByID updated error = %v", err)
+	}
+	if updated.Source != string(rss.SourceAniBT) || updated.Scope != string(rss.ScopeMulti) || !updated.Aggregate {
+		t.Fatalf("updated rss meta = %+v, want anibt/multi/aggregate=true", updated)
 	}
 }
 
@@ -869,6 +990,9 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 	rssList, _ := env.db.RSS.List(context.Background())
 	if len(rssList) != 1 || rssList[0].Name != "败犬女主太多了" || !rssList[0].Enabled {
 		t.Fatalf("unexpected subscribed rss: %+v", rssList)
+	}
+	if rssList[0].Source != string(rss.SourceMikan) || rssList[0].Scope != string(rss.ScopeBangumiSubgroup) || rssList[0].Aggregate {
+		t.Fatalf("unexpected subscribed rss source/scope/aggregate: %+v", rssList[0])
 	}
 	if len(env.prog.refreshedIDs) != 1 {
 		t.Fatalf("expected subscribe to trigger 1 RefreshRSS, got %v", env.prog.refreshedIDs)

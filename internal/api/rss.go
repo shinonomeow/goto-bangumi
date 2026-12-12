@@ -14,6 +14,8 @@ type rssDTO struct {
 	ID            uint   `json:"id"`
 	Name          string `json:"name"`
 	URL           string `json:"url"`
+	Source        string `json:"source,omitempty"`
+	Scope         string `json:"scope,omitempty"`
 	Aggregate     bool   `json:"aggregate"`
 	Parser        string `json:"parser"`
 	Enabled       bool   `json:"enabled"`
@@ -37,6 +39,8 @@ func rssToDTO(item *model.RSSItem) rssDTO {
 		ID:            item.ID,
 		Name:          item.Name,
 		URL:           item.Link,
+		Source:        item.Source,
+		Scope:         item.Scope,
 		Aggregate:     item.Aggregate,
 		Parser:        item.Parse,
 		Enabled:       item.Enabled,
@@ -89,12 +93,20 @@ func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	name := strings.TrimSpace(body.Name)
-	if name == "" {
-		if feed, err := s.rssClient.Fetch(r.Context(), link); err == nil && feed.Title != "" {
+	aggregate := body.Aggregate
+	var source, scope string
+	if feed, err := s.rssClient.Fetch(r.Context(), link); err == nil {
+		source = string(feed.Source)
+		scope = string(feed.Scope)
+		aggregate = feed.Scope.IsAggregate()
+		if name == "" && feed.Title != "" {
 			name = feed.Title
-		} else {
-			name = link
 		}
+	} else {
+		slog.Warn("[api] 添加 RSS 时自动识别站点与类型失败，按提交参数保存", "url", link, "error", err)
+	}
+	if name == "" {
+		name = link
 	}
 	parserName := strings.TrimSpace(body.Parser)
 	if parserName == "" {
@@ -104,7 +116,9 @@ func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
 	item := &model.RSSItem{
 		Name:          name,
 		Link:          link,
-		Aggregate:     body.Aggregate,
+		Source:        source,
+		Scope:         scope,
+		Aggregate:     aggregate,
 		Parse:         parserName,
 		IncludeFilter: body.IncludeFilter,
 		ExcludeFilter: body.ExcludeFilter,
@@ -143,14 +157,27 @@ func (s *Server) handleUpdateRSS(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS payload", "RSS 参数格式错误")
 		return
 	}
-	if strings.TrimSpace(body.URL) == "" {
+	newLink := strings.TrimSpace(body.URL)
+	if newLink == "" {
 		writeError(w, http.StatusNotAcceptable, "RSS URL is required", "RSS 链接不能为空")
 		return
 	}
 
+	urlChanged := existing.Link != newLink
 	existing.Name = strings.TrimSpace(body.Name)
-	existing.Link = strings.TrimSpace(body.URL)
+	existing.Link = newLink
 	existing.Aggregate = body.Aggregate
+	if urlChanged {
+		if feed, err := s.rssClient.Fetch(r.Context(), newLink); err == nil {
+			existing.Source = string(feed.Source)
+			existing.Scope = string(feed.Scope)
+			existing.Aggregate = feed.Scope.IsAggregate()
+		} else {
+			slog.Warn("[api] 更新 RSS 链接时重新识别站点与类型失败", "id", id, "url", newLink, "error", err)
+			existing.Source = ""
+			existing.Scope = ""
+		}
+	}
 	existing.Parse = strings.TrimSpace(body.Parser)
 	existing.Enabled = body.Enabled
 	existing.IncludeFilter = body.IncludeFilter
@@ -327,7 +354,7 @@ func (s *Server) handleGetRSSTorrents(w http.ResponseWriter, r *http.Request) {
 			ID:       i + 1,
 			Name:     it.Title,
 			URL:      it.TorrentURL,
-			Homepage: it.Homepage,
+			Homepage: mikanHomepage(it),
 		}
 		if existing, err := s.db.Torrent.GetByURL(r.Context(), it.TorrentURL); err == nil && existing != nil {
 			dto.Downloaded = existing.IsDownloaded()

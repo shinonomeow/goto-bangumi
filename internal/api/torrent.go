@@ -58,11 +58,18 @@ func dtoToBangumi(dto bangumiDTO, epsCollect bool) *model.Bangumi {
 	return b
 }
 
+func mikanHomepage(item rss.Item) string {
+	if item.Mikan != nil {
+		return item.Mikan.Homepage
+	}
+	return ""
+}
+
 func rssItemToTorrent(item rss.Item) *model.Torrent {
 	return &model.Torrent{
 		Name:     item.Title,
 		Link:     item.TorrentURL,
-		Homepage: item.Homepage,
+		Homepage: mikanHomepage(item),
 	}
 }
 
@@ -208,10 +215,23 @@ func (s *Server) handleSubscribeRSS(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "Failed to query RSS", "查询 RSS 失败")
 			return
 		}
+		aggregate := body.RSS.Aggregate
+		var source, scope string
+		if feed, err := s.rssClient.Fetch(r.Context(), link); err == nil {
+			source = string(feed.Source)
+			scope = string(feed.Scope)
+			if feed.Scope != rss.ScopeUnknown {
+				aggregate = feed.Scope.IsAggregate()
+			}
+		} else {
+			slog.Warn("[api] 订阅 RSS 时自动识别站点与类型失败", "url", link, "error", err)
+		}
 		rssItem = &model.RSSItem{
 			Name:          rssName,
 			Link:          link,
-			Aggregate:     body.RSS.Aggregate,
+			Source:        source,
+			Scope:         scope,
+			Aggregate:     aggregate,
 			Parse:         parserName,
 			IncludeFilter: body.RSS.IncludeFilter,
 			ExcludeFilter: body.RSS.ExcludeFilter,
@@ -311,7 +331,7 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 				dto := rssTorrentDTO{
 					Name:     it.Title,
 					URL:      it.TorrentURL,
-					Homepage: it.Homepage,
+					Homepage: mikanHomepage(it),
 				}
 				if dbTorrent, err := s.db.Torrent.GetByURL(r.Context(), it.TorrentURL); err == nil && dbTorrent != nil {
 					dto.Downloaded = dbTorrent.IsDownloaded()

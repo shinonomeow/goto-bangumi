@@ -1,235 +1,160 @@
 package rss
 
 import (
-	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 )
 
-// parseFeed 单遍流式解析 RSS 2.0 XML：
-// 显式约束根节点为 <rss> 并包含 <channel>，避免服务端返回 HTML 错误页或其他非 RSS XML 时被静默解析为空 Feed；
-// 在读取完频道头部（首个 <item> 之前或 </channel> 处）执行站点与页面检测，再流式解码条目。
-func parseFeed(data []byte, rawURL string) (*Feed, error) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+// rssDocument 对应 RSS 2.0 根节点 <rss>。
+type rssDocument struct {
+	XMLName xml.Name    `xml:"rss"`
+	Channel *xmlChannel `xml:"channel"`
+}
 
-	root, err := nextStartElement(dec)
-	if err != nil {
+// xmlChannel 对应 <channel> 节点。
+// Links 用切片接收所有同名 <link>，避免 <atom:link /> 等带命名空间的空节点覆盖标准 RSS <link>。
+type xmlChannel struct {
+	Title       string    `xml:"title"`
+	Description string    `xml:"description"`
+	Links       []xmlLink `xml:"link"`
+	Items       []xmlItem `xml:"item"`
+}
+
+type xmlLink struct {
+	XMLName xml.Name
+	Value   string `xml:",chardata"`
+}
+
+type xmlItem struct {
+	Title     string       `xml:"title"`
+	Links     []xmlLink    `xml:"link"`
+	Enclosure xmlEnclosure `xml:"enclosure"`
+
+	// 站点扩展字段（定义在各自站点文件中，非对应站点时忽略）
+	xmlAniBTItem
+}
+
+type xmlEnclosure struct {
+	URL string `xml:"url,attr"`
+}
+
+// Parse 解析 RSS 2.0 XML 并返回规范化后的 Feed。
+// 显式约束根节点为 <rss> 并包含 <channel>，避免服务端返回 HTML 错误页或其他非 RSS XML 时被静默解析为空 Feed；
+// 先根据频道标题与描述识别已知站点（Mikan、AniBT）与收敛层级，再对每条条目先做常规解析，并按站点补充专属额外信息。
+func Parse(data []byte, rawURL string) (*Feed, error) {
+	var doc rssDocument
+	if err := xml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse RSS XML: %w", err)
 	}
-	if root.Name.Local != "rss" {
-		return nil, fmt.Errorf("parse RSS XML: expected element type <rss> but have <%s>", root.Name.Local)
+	if doc.Channel == nil {
+		return nil, errors.New("parse RSS XML: missing channel element")
 	}
 
-	var feed *Feed
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, fmt.Errorf("parse RSS XML: %w", err)
+	ch := doc.Channel
+	title := strings.TrimSpace(ch.Title)
+	description := strings.TrimSpace(ch.Description)
+	source := detectSource(title, description)
+	scope := detectScope(source, rawURL)
+
+	items := make([]Item, 0, len(ch.Items))
+	for _, raw := range ch.Items {
+		// 1. 常规解析：提取所有站点通用的标题与种子链接
+		item, ok := parseCommonItem(raw)
+		if !ok {
+			continue
 		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Space == "" && t.Name.Local == "channel" && feed == nil {
-				feed, err = parseChannel(dec, root.Attr, rawURL)
-				if err != nil {
-					return nil, err
-				}
-			} else if err := dec.Skip(); err != nil {
-				return nil, fmt.Errorf("parse RSS XML: %w", err)
-			}
-		case xml.EndElement:
-			if feed == nil {
-				return nil, errors.New("parse RSS XML: missing channel element")
-			}
-			return feed, nil
+		// 2. 站点专属解析：补充 Mikan / AniBT 的额外信息
+		switch source {
+		case SourceMikan:
+			fillMikanItem(&item, raw)
+		case SourceAniBT:
+			fillAniBTItem(&item, raw)
 		}
+		items = append(items, item)
 	}
+
+	return &Feed{
+		Source: source,
+		Scope:  scope,
+		Title:  title,
+		Link:   plainLink(ch.Links),
+		Items:  items,
+	}, nil
 }
 
-func nextStartElement(dec *xml.Decoder) (xml.StartElement, error) {
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return xml.StartElement{}, err
-		}
-		if se, ok := tok.(xml.StartElement); ok {
-			return se, nil
-		}
-	}
-}
-
-func parseChannel(dec *xml.Decoder, rootAttrs []xml.Attr, rawURL string) (*Feed, error) {
-	feed := &Feed{
-		Items: make([]Item, 0),
-	}
-
-	detected := false
-	detect := func() {
-		if detected {
-			return
-		}
-		detected = true
-		s := matchSite(rootAttrs, feed.Title)
-		if s == nil {
-			// 未命中已知站点时跳过页面检测，直接按通用 RSS 返回。
-			return
-		}
-		feed.Source = s.source
-		if s.feedType != nil {
-			if trimmed := strings.TrimSpace(rawURL); trimmed != "" {
-				if u, err := url.Parse(trimmed); err == nil {
-					feed.Type = s.feedType(u)
-				}
-			}
-		}
-	}
-
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return nil, fmt.Errorf("parse RSS XML: %w", err)
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Space != "" {
-				// 忽略 <atom:link /> 等带命名空间的节点，避免覆盖标准 RSS <link>。
-				if err := dec.Skip(); err != nil {
-					return nil, fmt.Errorf("parse RSS XML: %w", err)
-				}
-				continue
-			}
-			switch t.Name.Local {
-			case "title":
-				var title string
-				if err := dec.DecodeElement(&title, &t); err != nil {
-					return nil, fmt.Errorf("parse RSS XML: %w", err)
-				}
-				feed.Title = strings.TrimSpace(title)
-			case "link":
-				var link string
-				if err := dec.DecodeElement(&link, &t); err != nil {
-					return nil, fmt.Errorf("parse RSS XML: %w", err)
-				}
-				if feed.Link == "" {
-					feed.Link = strings.TrimSpace(link)
-				}
-			case "item":
-				detect()
-				item, ok, err := decodeItem(dec)
-				if err != nil {
-					return nil, fmt.Errorf("parse RSS XML: %w", err)
-				}
-				if ok {
-					feed.Items = append(feed.Items, item)
-				}
-			default:
-				if err := dec.Skip(); err != nil {
-					return nil, fmt.Errorf("parse RSS XML: %w", err)
-				}
-			}
-		case xml.EndElement:
-			detect()
-			return feed, nil
-		}
-	}
-}
-
-// decodeItem 流式读取单个 <item> 节点，仅提取标题、链接、enclosure 与 isPermaLink="true" 的 guid，其余子节点直接跳过。
-func decodeItem(dec *xml.Decoder) (Item, bool, error) {
-	var title, itemLink, enclosureURL, guidLink string
-
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			return Item{}, false, err
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Space != "" {
-				if err := dec.Skip(); err != nil {
-					return Item{}, false, err
-				}
-				continue
-			}
-			switch t.Name.Local {
-			case "title":
-				if err := dec.DecodeElement(&title, &t); err != nil {
-					return Item{}, false, err
-				}
-			case "link":
-				if err := dec.DecodeElement(&itemLink, &t); err != nil {
-					return Item{}, false, err
-				}
-			case "enclosure":
-				enclosureURL = strings.TrimSpace(attrValue(t.Attr, "url"))
-				if err := dec.Skip(); err != nil {
-					return Item{}, false, err
-				}
-			case "guid":
-				if strings.EqualFold(strings.TrimSpace(attrValue(t.Attr, "isPermaLink")), "true") {
-					var val string
-					if err := dec.DecodeElement(&val, &t); err != nil {
-						return Item{}, false, err
-					}
-					guidLink = strings.TrimSpace(val)
-				} else if err := dec.Skip(); err != nil {
-					return Item{}, false, err
-				}
-			default:
-				if err := dec.Skip(); err != nil {
-					return Item{}, false, err
-				}
-			}
-		case xml.EndElement:
-			itemLink = strings.TrimSpace(itemLink)
-
-			var torrentURL, homepage string
-			if enclosureURL != "" {
-				torrentURL = enclosureURL
-				homepage = itemLink
-			} else {
-				torrentURL = itemLink
-				homepage = guidLink
-			}
-			if torrentURL == "" {
-				return Item{}, false, nil
-			}
-			return Item{
-				Title:      normalizeTitle(title),
-				TorrentURL: torrentURL,
-				Homepage:   homepage,
-			}, true, nil
-		}
-	}
-}
-
-func attrValue(attrs []xml.Attr, local string) string {
-	for _, a := range attrs {
-		if a.Name.Space == "" && a.Name.Local == local {
-			return a.Value
+// plainLink 返回首个无命名空间的标准 RSS <link> 文本。
+func plainLink(links []xmlLink) string {
+	for _, l := range links {
+		if l.XMLName.Space == "" {
+			return strings.TrimSpace(l.Value)
 		}
 	}
 	return ""
 }
 
-// hasXMLNS 检查 XML 节点属性中是否声明了指定前缀的 xmlns（供 AniBT、Nyaa 等站点复用）。
-func hasXMLNS(attrs []xml.Attr, prefix string) bool {
-	return slices.ContainsFunc(attrs, func(attr xml.Attr) bool {
-		return attr.Name.Space == "xmlns" && attr.Name.Local == prefix
-	})
+// parseCommonItem 执行通用 RSS 条目解析，仅提取规范化标题与种子链接；缺少有效链接时返回 false。
+func parseCommonItem(raw xmlItem) (Item, bool) {
+	torrentURL := strings.TrimSpace(raw.Enclosure.URL)
+	if torrentURL == "" {
+		torrentURL = plainLink(raw.Links)
+	}
+	if torrentURL == "" {
+		return Item{}, false
+	}
+
+	return Item{
+		Title:      normalizeTitle(raw.Title),
+		TorrentURL: torrentURL,
+	}, true
 }
 
-// hasQuery 大小写不敏感地检查 URL 查询参数中是否存在任意非空目标键（供 Mikan、AniBT 等站点复用）。
+// detectSource 根据频道标题与描述识别已知站点（Mikan、AniBT），其余归为 SourceUnknown。
+func detectSource(title, description string) Source {
+	switch {
+	case isMikan(title):
+		return SourceMikan
+	case isAniBT(title, description):
+		return SourceAniBT
+	default:
+		return SourceUnknown
+	}
+}
+
+// detectScope 根据已知站点和订阅链接识别 RSS 的收敛层级。
+func detectScope(source Source, rawURL string) Scope {
+	rawURL = strings.TrimSpace(rawURL)
+	if source == SourceUnknown || rawURL == "" {
+		return ScopeUnknown
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ScopeUnknown
+	}
+	switch source {
+	case SourceMikan:
+		return detectMikanScope(u)
+	case SourceAniBT:
+		return detectAniBTScope(u)
+	default:
+		return ScopeUnknown
+	}
+}
+
+// hasQuery 大小写不敏感地检查 URL 查询参数中是否存在任意非空目标键（供 Mikan、AniBT 站点复用）。
 func hasQuery(q url.Values, keys ...string) bool {
 	for k, vals := range q {
-		if !slices.ContainsFunc(keys, func(want string) bool { return strings.EqualFold(k, want) }) {
-			continue
-		}
-		if slices.ContainsFunc(vals, func(v string) bool { return strings.TrimSpace(v) != "" }) {
-			return true
+		for _, want := range keys {
+			if !strings.EqualFold(k, want) {
+				continue
+			}
+			for _, v := range vals {
+				if strings.TrimSpace(v) != "" {
+					return true
+				}
+			}
 		}
 	}
 	return false

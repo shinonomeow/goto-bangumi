@@ -3,61 +3,37 @@ package rss
 
 import (
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 )
 
 // Source 标识 RSS 订阅源所属站点。
+// 仅区分含站点额外信息的已知站点（Mikan、AniBT），其余站点归为 SourceUnknown 按通用 RSS 解析。
 type Source string
 
 const (
 	SourceUnknown Source = ""
 	SourceMikan   Source = "mikan"
 	SourceAniBT   Source = "anibt"
-	SourceNyaa    Source = "nyaa"
-)
-
-// FeedType 表示 RSS 订阅源对应的页面类型。
-type FeedType string
-
-const (
-	FeedTypeUnknown         FeedType = ""
-	FeedTypeBangumiSubgroup FeedType = "bangumi_subgroup" // 单部番剧 + 指定字幕组
-	FeedTypeBangumi         FeedType = "bangumi"          // 单部番剧（不限字幕组）
-	FeedTypeSubgroup        FeedType = "subgroup"         // 指定字幕组（多部番剧）
-	FeedTypeClassic         FeedType = "classic"          // 全站最新
-	FeedTypeSearch          FeedType = "search"           // 关键词搜索
-	FeedTypeSubscription    FeedType = "subscription"     // 个人订阅
 )
 
 // Scope 表示 RSS 订阅源的收敛层级（番剧是否收敛 × 字幕组是否收敛）。
+// 仅单番单组（ScopeBangumiSubgroup）为非聚合类，其余收敛层级均属于聚合类。
 type Scope string
 
 const (
 	ScopeUnknown         Scope = ""
-	ScopeAggregate       Scope = "aggregate"        // 多番多组（合集）：Classic / Search / Subscription
-	ScopeSubgroup        Scope = "subgroup"         // 多番单组（单个字幕组）
-	ScopeBangumi         Scope = "bangumi"          // 单番多组（单部动漫、不限字幕组）
-	ScopeBangumiSubgroup Scope = "bangumi_subgroup" // 单番单组（单部动漫 + 单个字幕组）
+	ScopeBangumiSubgroup Scope = "bangumi_subgroup" // 单番单组：非聚合类，订阅指定番剧
+	ScopeBangumi         Scope = "bangumi"          // 单番多组：聚合类，通常非常见情况
+	ScopeSubgroup        Scope = "subgroup"         // 多番单组：聚合类，订阅单个字幕组的全部番剧
+	ScopeMulti           Scope = "multi"            // 多番多组：聚合类，个人订阅 / 全站 / 搜索等
 )
 
-// Scope 返回当前页面类型对应的收敛层级。
-func (t FeedType) Scope() Scope {
-	switch t {
-	case FeedTypeBangumiSubgroup:
-		return ScopeBangumiSubgroup
-	case FeedTypeBangumi:
-		return ScopeBangumi
-	case FeedTypeSubgroup:
-		return ScopeSubgroup
-	case FeedTypeClassic, FeedTypeSearch, FeedTypeSubscription:
-		return ScopeAggregate
-	default:
-		return ScopeUnknown
-	}
+// IsAggregate 报告该订阅源是否为聚合类。
+// 仅明确为单番单组（ScopeBangumiSubgroup）时返回 false，其余（含 ScopeUnknown）默认返回 true。
+func (s Scope) IsAggregate() bool {
+	return s != ScopeBangumiSubgroup
 }
 
 // Getter 定义拉取 RSS 原始内容所需的最小网络能力（*network.Client 天然实现）。
@@ -78,51 +54,24 @@ func NewClient(getter Getter) *Client {
 // Feed 表示解析后的 RSS 频道信息及条目列表。
 type Feed struct {
 	Source Source
-	Type   FeedType
+	Scope  Scope
 	Title  string
 	Link   string
 	Items  []Item
 }
 
 // Item 表示单条 RSS 条目的规范化信息。
+// 常规解析仅填充 Title 与 TorrentURL；站点专属额外信息按来源分别挂在 Mikan / AniBT 上。
 type Item struct {
 	// Title 经过换行、零宽字符、全角括号与首尾空白规范化后的条目标题。
 	Title string
-	// TorrentURL 种子或磁力链接（优先取 <enclosure url>，否则回退到 <link>）。
+	// TorrentURL 种子或磁力链接（优先取 <enclosure url>，否则取 <link>）。
 	TorrentURL string
-	// Homepage 条目详情页地址（存在 <enclosure> 时取 <link>；否则若 <guid isPermaLink="true"> 则取其值）。
-	Homepage string
-}
 
-// site 描述单个已知站点的识别与页面分类规则。
-type site struct {
-	source   Source
-	match    func(attrs []xml.Attr, title string) bool
-	feedType func(u *url.URL) FeedType
-}
-
-// sites 按顺序匹配已知站点；未命中则跳过页面检测，直接按通用 RSS 解析。
-var sites = []site{
-	mikanSite,
-	anibtSite,
-	nyaaSite,
-}
-
-func matchSite(attrs []xml.Attr, title string) *site {
-	for i := range sites {
-		if sites[i].match(attrs, title) {
-			return &sites[i]
-		}
-	}
-	return nil
-}
-
-// Parse 单遍流式解析 RSS 2.0 XML 并返回规范化后的 Feed。
-// 流程：先读取根节点属性与频道头部，遇首个 <item>（或 </channel>）时匹配已知站点；
-// 命中已知站点后再按 rawURL 识别页面类型，未命中则跳过页面检测直接按通用 RSS 解析。
-// rawURL 为空时 Feed.Type 为 FeedTypeUnknown。
-func Parse(data []byte, rawURL string) (*Feed, error) {
-	return parseFeed(data, rawURL)
+	// Mikan 仅在 Mikan 源且存在条目额外信息时非 nil。
+	Mikan *MikanItem
+	// AniBT 仅在 AniBT 源且包含 <anibt:*> 扩展标签时非 nil。
+	AniBT *AniBTItem
 }
 
 // Fetch 拉取并解析指定 URL 的 RSS 订阅源。

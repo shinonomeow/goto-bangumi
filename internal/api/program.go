@@ -23,10 +23,6 @@ func (s *Server) handleProgramStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleProgramStart(w http.ResponseWriter, r *http.Request) {
-	if s.program == nil {
-		writeError(w, http.StatusNotAcceptable, "Program manager not available", "后台程序管理器未初始化")
-		return
-	}
 	if err := s.program.Start(r.Context()); err != nil {
 		slog.Error("[api] 启动后台程序失败", "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to start program", "启动程序失败")
@@ -36,10 +32,6 @@ func (s *Server) handleProgramStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProgramStop(w http.ResponseWriter, r *http.Request) {
-	if s.program == nil {
-		writeError(w, http.StatusNotAcceptable, "Program manager not available", "后台程序管理器未初始化")
-		return
-	}
 	if err := s.program.Stop(r.Context()); err != nil {
 		slog.Error("[api] 暂停后台程序失败", "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to stop program", "暂停程序失败")
@@ -49,10 +41,6 @@ func (s *Server) handleProgramStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProgramRestart(w http.ResponseWriter, r *http.Request) {
-	if s.program == nil {
-		writeError(w, http.StatusNotAcceptable, "Program manager not available", "后台程序管理器未初始化")
-		return
-	}
 	if err := s.program.Reload(r.Context()); err != nil {
 		slog.Error("[api] 重载后台程序失败", "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to restart program", "重载程序失败")

@@ -48,15 +48,21 @@ func (r *Renamer) GetAnime(ctx context.Context, torrent *model.Torrent) (*model.
 	return r.getAnime(ctx, torrent)
 }
 
-func (r *Renamer) resolveContext(ctx context.Context, torrent *model.Torrent, anime *model.Anime) (*model.Anime, int, string, error) {
-	if anime == nil && torrent != nil {
-		anime = torrent.Anime
+// resolveAnime 优先读取种子已加载的 Anime 关联，缺失时按 AnimeID 回查数据库。
+func (r *Renamer) resolveAnime(ctx context.Context, torrent *model.Torrent) *model.Anime {
+	if torrent.Anime != nil {
+		return torrent.Anime
 	}
-	if anime == nil && r.db != nil && torrent != nil && torrent.AnimeID != nil {
+	if r.db != nil && torrent.AnimeID != nil {
 		if loaded, err := r.db.Anime.GetByID(ctx, *torrent.AnimeID); err == nil {
-			anime = loaded
+			return loaded
 		}
 	}
+	return nil
+}
+
+func (r *Renamer) resolveContext(ctx context.Context, torrent *model.Torrent) (*model.Anime, int, string, error) {
+	anime := r.resolveAnime(ctx, torrent)
 	if anime == nil {
 		var err error
 		anime, err = r.getAnime(ctx, torrent)
@@ -66,13 +72,10 @@ func (r *Renamer) resolveContext(ctx context.Context, torrent *model.Torrent, an
 		}
 	}
 
-	var sub *model.Subscription
-	if torrent != nil {
-		sub = torrent.Subscription
-		if sub == nil && r.db != nil && torrent.SubscriptionID != nil {
-			if loadedSub, err := r.db.Subscription.GetByID(ctx, *torrent.SubscriptionID); err == nil {
-				sub = loadedSub
-			}
+	sub := torrent.Subscription
+	if sub == nil && r.db != nil && torrent.SubscriptionID != nil {
+		if loadedSub, err := r.db.Subscription.GetByID(ctx, *torrent.SubscriptionID); err == nil {
+			sub = loadedSub
 		}
 	}
 
@@ -86,8 +89,8 @@ func (r *Renamer) resolveContext(ctx context.Context, torrent *model.Torrent, an
 }
 
 // Rename 执行种子文件批量重命名、单集进度落库与消息通知。
-func (r *Renamer) Rename(ctx context.Context, torrent *model.Torrent, anime *model.Anime) error {
-	anime, offset, savePath, err := r.resolveContext(ctx, torrent, anime)
+func (r *Renamer) Rename(ctx context.Context, torrent *model.Torrent) error {
+	anime, offset, savePath, err := r.resolveContext(ctx, torrent)
 	if err != nil {
 		return err
 	}
@@ -155,16 +158,10 @@ func (r *Renamer) Rename(ctx context.Context, torrent *model.Torrent, anime *mod
 	}
 
 	// 重命名在下载器侧已成功落盘，将对应单集标记为已拥有（支持单集与合集解包一次性点亮多集）
-	if r.db != nil && anime.ID > 0 && len(completedEps) > 0 {
+	if r.db != nil && anime.ID > 0 {
 		records := make([]model.Episode, 0, len(completedEps))
-		var torrentID *uint
-		if torrent != nil && torrent.ID > 0 {
-			torrentID = model.UintPtr(torrent.ID)
-		}
+		torrentID := model.UintPtr(torrent.ID)
 		for _, ep := range completedEps {
-			if ep.episode <= 0 {
-				continue
-			}
 			records = append(records, model.Episode{
 				AnimeID:    anime.ID,
 				IsSpecial:  false,
@@ -202,18 +199,8 @@ func (r *Renamer) Rename(ctx context.Context, torrent *model.Torrent, anime *mod
 }
 
 // NotifyDownloaded 在关闭自动重命名时，种子下载完成后仍登记单集进度并发送通知。
-func (r *Renamer) NotifyDownloaded(ctx context.Context, torrent *model.Torrent, anime *model.Anime) {
-	if torrent == nil {
-		return
-	}
-	if anime == nil {
-		anime = torrent.Anime
-	}
-	if anime == nil && r.db != nil && torrent.AnimeID != nil {
-		if loaded, err := r.db.Anime.GetByID(ctx, *torrent.AnimeID); err == nil {
-			anime = loaded
-		}
-	}
+func (r *Renamer) NotifyDownloaded(ctx context.Context, torrent *model.Torrent) {
+	anime := r.resolveAnime(ctx, torrent)
 
 	// 关闭重命名直达完成时，若能确定单集集号，同样点亮 episodes 进度
 	if r.db != nil && anime != nil && anime.ID > 0 && torrent.Episode > 0 && torrent.EpisodeEnd == nil {
@@ -240,7 +227,7 @@ func (r *Renamer) NotifyDownloaded(ctx context.Context, torrent *model.Torrent, 
 
 	metaInfo := parser.ParseTitle(torrent.Name)
 	epNum := torrent.Episode
-	if epNum <= 0 && metaInfo != nil && metaInfo.HasEpisode() {
+	if epNum <= 0 && metaInfo.HasEpisode() {
 		epNum = metaInfo.Episode + torrent.EffectiveOffset()
 	}
 

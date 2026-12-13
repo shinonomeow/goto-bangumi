@@ -118,8 +118,8 @@ type Pipeline struct {
 	downloader *download.DownloadClient
 	opts       Options
 
-	renameFn func(ctx context.Context, torrent *model.Torrent, anime *model.Anime) error
-	notifyFn func(ctx context.Context, torrent *model.Torrent, anime *model.Anime)
+	renameFn func(ctx context.Context, torrent *model.Torrent) error
+	notifyFn func(ctx context.Context, torrent *model.Torrent)
 
 	// mu 仅保护 runCtx、closed 与 inFlight 表，不嵌套 watcher.mu 或任何 I/O
 	mu       sync.Mutex
@@ -219,12 +219,6 @@ func (p *Pipeline) Enqueue(ctx context.Context, torrent *model.Torrent) (bool, e
 	if torrent == nil || torrent.Link == "" {
 		return false, errors.New("[pipeline] 种子或链接为空")
 	}
-	if torrent.Anime != nil && torrent.AnimeID == nil && torrent.Anime.ID > 0 {
-		torrent.AnimeID = model.UintPtr(torrent.Anime.ID)
-	}
-	if torrent.Subscription != nil && torrent.SubscriptionID == nil && torrent.Subscription.ID > 0 {
-		torrent.SubscriptionID = model.UintPtr(torrent.Subscription.ID)
-	}
 	torrent.Status = model.TorrentPending
 
 	created, err := p.db.Torrent.CreateIfNotExists(ctx, torrent)
@@ -245,12 +239,6 @@ func (p *Pipeline) Enqueue(ctx context.Context, torrent *model.Torrent) (bool, e
 func (p *Pipeline) SubmitManual(ctx context.Context, torrent *model.Torrent) error {
 	if torrent == nil || torrent.Link == "" {
 		return errors.New("[pipeline] 种子或链接为空")
-	}
-	if torrent.Anime != nil && torrent.AnimeID == nil && torrent.Anime.ID > 0 {
-		torrent.AnimeID = model.UintPtr(torrent.Anime.ID)
-	}
-	if torrent.Subscription != nil && torrent.SubscriptionID == nil && torrent.Subscription.ID > 0 {
-		torrent.SubscriptionID = model.UintPtr(torrent.Subscription.ID)
 	}
 
 	existing, err := p.db.Torrent.GetByURL(ctx, torrent.Link)
@@ -359,37 +347,7 @@ func (p *Pipeline) Disable(ctx context.Context, torrent *model.Torrent) error {
 		return errors.New("[pipeline] 种子链接不能为空")
 	}
 	p.Cancel(ctx, torrent.Link)
-
-	existing, err := p.db.Torrent.GetByURL(ctx, torrent.Link)
-	if err != nil {
-		if !errors.Is(err, apperrors.ErrNotFound) {
-			return err
-		}
-		t := &model.Torrent{
-			Link:           torrent.Link,
-			Name:           torrent.Name,
-			AnimeID:        torrent.AnimeID,
-			SubscriptionID: torrent.SubscriptionID,
-			RSSID:          torrent.RSSID,
-			Homepage:       torrent.Homepage,
-			Status:         model.TorrentDisabled,
-		}
-		return p.db.Torrent.Update(ctx, t)
-	}
-
-	if existing.Name == "" && torrent.Name != "" {
-		existing.Name = torrent.Name
-	}
-	if torrent.AnimeID != nil {
-		existing.AnimeID = torrent.AnimeID
-	}
-	if torrent.SubscriptionID != nil {
-		existing.SubscriptionID = torrent.SubscriptionID
-	}
-	existing.Status = model.TorrentDisabled
-	existing.FailedStage = ""
-	existing.ErrorMsg = ""
-	return p.db.Torrent.Update(ctx, existing)
+	return p.db.Torrent.UpsertDisabled(ctx, torrent)
 }
 
 // Delete 取消在途任务，按需从下载器删除对应文件，最后删除数据库记录。
@@ -455,7 +413,7 @@ func (p *Pipeline) notifyCompletedAsync(t *model.Torrent) {
 		return
 	}
 	p.wg.Go(func() {
-		p.notifyFn(runCtx, t, t.Anime)
+		p.notifyFn(runCtx, t)
 	})
 	p.mu.Unlock()
 }

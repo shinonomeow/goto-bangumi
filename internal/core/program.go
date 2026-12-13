@@ -185,19 +185,13 @@ func (p *Program) DeleteDownloads(ctx context.Context, hashes []string) error {
 }
 
 // SubmitDownload 向当前运行代次的种子流水线提交单个种子下载（新建或重置失败/禁用状态后入队）。
-func (p *Program) SubmitDownload(ctx context.Context, torrent *model.Torrent, anime *model.Anime) error {
+func (p *Program) SubmitDownload(ctx context.Context, torrent *model.Torrent) error {
 	if torrent == nil {
 		return errors.New("[program] 种子为空")
 	}
 	rt := p.currentRuntime()
 	if rt == nil || rt.pipeline == nil {
 		return errors.New("[program] 后台服务未运行，无法提交下载任务")
-	}
-	if anime != nil {
-		torrent.Anime = anime
-		if torrent.AnimeID == nil && anime.ID > 0 {
-			torrent.AnimeID = model.UintPtr(anime.ID)
-		}
 	}
 	return rt.pipeline.SubmitManual(ctx, torrent)
 }

@@ -38,7 +38,7 @@ type ProgramController interface {
 	RefreshAllRSS(ctx context.Context) error
 	RefreshRSS(ctx context.Context, feed *model.RSSFeed) error
 	DeleteDownloads(ctx context.Context, hashes []string) error
-	SubmitDownload(ctx context.Context, torrent *model.Torrent, anime *model.Anime) error
+	SubmitDownload(ctx context.Context, torrent *model.Torrent) error
 	RetryTorrent(ctx context.Context, link string) error
 	CancelTorrent(ctx context.Context, link string)
 	CancelAnimeTorrents(ctx context.Context, ids []uint)
@@ -105,7 +105,7 @@ func WithRSSClient(client *rss.Client) Option {
 }
 
 // WithTorrentAnalyser 注入种子元信息解析回调（默认使用 parser.Analyse）。
-func WithTorrentAnalyser(fn func(ctx context.Context, in parser.AnalyseInput) (*parser.AnalyseResult, error)) Option {
+func WithTorrentAnalyser(fn func(ctx context.Context, in parser.AnalyseInput) (parser.AnalyseResult, error)) Option {
 	return func(s *Server) {
 		if fn != nil {
 			s.analyseTorrent = fn
@@ -141,7 +141,7 @@ type Server struct {
 	readLog      func() (string, error)
 	clearLog     func() error
 	testNotify     func(ctx context.Context, cfg *conf.NotificationConfig) error
-	analyseTorrent func(ctx context.Context, in parser.AnalyseInput) (*parser.AnalyseResult, error)
+	analyseTorrent func(ctx context.Context, in parser.AnalyseInput) (parser.AnalyseResult, error)
 	rssClient      *rss.Client
 	shutdown       func()
 	version        string
@@ -190,6 +190,26 @@ func NewServer(port int, webuiFS fs.FS, opts ...Option) *Server {
 	return s
 }
 
+func (s *Server) requireDB(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.db == nil {
+			writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) requireProgram(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.program == nil {
+			writeError(w, http.StatusNotAcceptable, "Program manager not available", "后台程序管理器未初始化")
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (s *Server) registerRoutes(webuiFS fs.FS) {
 	// 未匹配的 /api/ 路径直接返回 404，避免落入前端静态文件路由
 	s.mux.HandleFunc("/api/", http.NotFound)
@@ -202,9 +222,9 @@ func (s *Server) registerRoutes(webuiFS fs.FS) {
 
 	// 2. 程序控制与状态检查
 	s.mux.HandleFunc("GET /api/v1/status", s.requireAuth(s.handleProgramStatus))
-	s.mux.HandleFunc("GET /api/v1/start", s.requireAuth(s.handleProgramStart))
-	s.mux.HandleFunc("GET /api/v1/stop", s.requireAuth(s.handleProgramStop))
-	s.mux.HandleFunc("GET /api/v1/restart", s.requireAuth(s.handleProgramRestart))
+	s.mux.HandleFunc("GET /api/v1/start", s.requireAuth(s.requireProgram(s.handleProgramStart)))
+	s.mux.HandleFunc("GET /api/v1/stop", s.requireAuth(s.requireProgram(s.handleProgramStop)))
+	s.mux.HandleFunc("GET /api/v1/restart", s.requireAuth(s.requireProgram(s.handleProgramRestart)))
 	s.mux.HandleFunc("GET /api/v1/shutdown", s.requireAuth(s.handleProgramShutdown))
 	s.mux.HandleFunc("GET /api/v1/check/downloader", s.requireAuth(s.handleCheckDownloader))
 
@@ -218,40 +238,40 @@ func (s *Server) registerRoutes(webuiFS fs.FS) {
 	s.mux.HandleFunc("POST /api/v1/config/test_notify", s.requireAuth(s.handleTestNotification))
 
 	// 5. RSS 订阅管理
-	s.mux.HandleFunc("GET /api/v1/rss", s.requireAuth(s.handleListRSS))
-	s.mux.HandleFunc("POST /api/v1/rss/add", s.requireAuth(s.handleAddRSS))
-	s.mux.HandleFunc("PATCH /api/v1/rss/update/{rss_id}", s.requireAuth(s.handleUpdateRSS))
-	s.mux.HandleFunc("DELETE /api/v1/rss/delete/{rss_id}", s.requireAuth(s.handleDeleteRSS))
-	s.mux.HandleFunc("POST /api/v1/rss/delete/many", s.requireAuth(s.handleDeleteRSSMany))
-	s.mux.HandleFunc("PATCH /api/v1/rss/disable/{rss_id}", s.requireAuth(s.handleDisableRSS))
-	s.mux.HandleFunc("POST /api/v1/rss/disable/many", s.requireAuth(s.handleDisableRSSMany))
-	s.mux.HandleFunc("POST /api/v1/rss/enable/many", s.requireAuth(s.handleEnableRSSMany))
-	s.mux.HandleFunc("GET /api/v1/rss/refresh/all", s.requireAuth(s.handleRefreshAllRSS))
-	s.mux.HandleFunc("GET /api/v1/rss/refresh/{rss_id}", s.requireAuth(s.handleRefreshRSS))
-	s.mux.HandleFunc("GET /api/v1/rss/torrent/{rss_id}", s.requireAuth(s.handleGetRSSTorrents))
+	s.mux.HandleFunc("GET /api/v1/rss", s.requireAuth(s.requireDB(s.handleListRSS)))
+	s.mux.HandleFunc("POST /api/v1/rss/add", s.requireAuth(s.requireDB(s.handleAddRSS)))
+	s.mux.HandleFunc("PATCH /api/v1/rss/update/{rss_id}", s.requireAuth(s.requireDB(s.handleUpdateRSS)))
+	s.mux.HandleFunc("DELETE /api/v1/rss/delete/{rss_id}", s.requireAuth(s.requireDB(s.handleDeleteRSS)))
+	s.mux.HandleFunc("POST /api/v1/rss/delete/many", s.requireAuth(s.requireDB(s.handleDeleteRSSMany)))
+	s.mux.HandleFunc("PATCH /api/v1/rss/disable/{rss_id}", s.requireAuth(s.requireDB(s.handleDisableRSS)))
+	s.mux.HandleFunc("POST /api/v1/rss/disable/many", s.requireAuth(s.requireDB(s.handleDisableRSSMany)))
+	s.mux.HandleFunc("POST /api/v1/rss/enable/many", s.requireAuth(s.requireDB(s.handleEnableRSSMany)))
+	s.mux.HandleFunc("GET /api/v1/rss/refresh/all", s.requireAuth(s.requireProgram(s.handleRefreshAllRSS)))
+	s.mux.HandleFunc("GET /api/v1/rss/refresh/{rss_id}", s.requireAuth(s.requireDB(s.requireProgram(s.handleRefreshRSS))))
+	s.mux.HandleFunc("GET /api/v1/rss/torrent/{rss_id}", s.requireAuth(s.requireDB(s.handleGetRSSTorrents)))
 	s.mux.HandleFunc("POST /api/v1/rss/analysis", s.requireAuth(s.handleAnalysisRSS))
-	s.mux.HandleFunc("POST /api/v1/rss/collect", s.requireAuth(s.handleCollectRSS))
-	s.mux.HandleFunc("POST /api/v1/rss/subscribe", s.requireAuth(s.handleSubscribeRSS))
+	s.mux.HandleFunc("POST /api/v1/rss/collect", s.requireAuth(s.requireDB(s.requireProgram(s.handleCollectRSS))))
+	s.mux.HandleFunc("POST /api/v1/rss/subscribe", s.requireAuth(s.requireDB(s.handleSubscribeRSS)))
 
 	// 6. 番剧管理与海报服务
-	s.mux.HandleFunc("GET /api/v1/bangumi/get/all", s.requireAuth(s.handleGetAllBangumi))
-	s.mux.HandleFunc("GET /api/v1/bangumi/get/{id}", s.requireAuth(s.handleGetBangumi))
-	s.mux.HandleFunc("PATCH /api/v1/bangumi/update/{id}", s.requireAuth(s.handleUpdateBangumi))
-	s.mux.HandleFunc("DELETE /api/v1/bangumi/delete/many", s.requireAuth(s.handleDeleteBangumiMany))
-	s.mux.HandleFunc("DELETE /api/v1/bangumi/delete/{id}", s.requireAuth(s.handleDeleteBangumi))
-	s.mux.HandleFunc("DELETE /api/v1/bangumi/disable/many", s.requireAuth(s.handleDisableBangumiMany))
-	s.mux.HandleFunc("DELETE /api/v1/bangumi/disable/{id}", s.requireAuth(s.handleDisableBangumi))
-	s.mux.HandleFunc("GET /api/v1/bangumi/enable/{id}", s.requireAuth(s.handleEnableBangumi))
-	s.mux.HandleFunc("GET /api/v1/bangumi/reset/all", s.requireAuth(s.handleResetAllBangumi))
-	s.mux.HandleFunc("GET /api/v1/bangumi/refresh/poster/all", s.requireAuth(s.handleRefreshPosters))
+	s.mux.HandleFunc("GET /api/v1/bangumi/get/all", s.requireAuth(s.requireDB(s.handleGetAllBangumi)))
+	s.mux.HandleFunc("GET /api/v1/bangumi/get/{id}", s.requireAuth(s.requireDB(s.handleGetBangumi)))
+	s.mux.HandleFunc("PATCH /api/v1/bangumi/update/{id}", s.requireAuth(s.requireDB(s.handleUpdateBangumi)))
+	s.mux.HandleFunc("DELETE /api/v1/bangumi/delete/many", s.requireAuth(s.requireDB(s.handleDeleteBangumiMany)))
+	s.mux.HandleFunc("DELETE /api/v1/bangumi/delete/{id}", s.requireAuth(s.requireDB(s.handleDeleteBangumi)))
+	s.mux.HandleFunc("DELETE /api/v1/bangumi/disable/many", s.requireAuth(s.requireDB(s.handleDisableBangumiMany)))
+	s.mux.HandleFunc("DELETE /api/v1/bangumi/disable/{id}", s.requireAuth(s.requireDB(s.handleDisableBangumi)))
+	s.mux.HandleFunc("GET /api/v1/bangumi/enable/{id}", s.requireAuth(s.requireDB(s.handleEnableBangumi)))
+	s.mux.HandleFunc("GET /api/v1/bangumi/reset/all", s.requireAuth(s.requireDB(s.handleResetAllBangumi)))
+	s.mux.HandleFunc("GET /api/v1/bangumi/refresh/poster/all", s.requireAuth(s.requireDB(s.handleRefreshPosters)))
 	s.mux.HandleFunc("GET /api/v1/bangumi/posters/{id}", s.requireAuth(s.handleGetPoster))
 
 	// 7. 种子管理
-	s.mux.HandleFunc("GET /api/v1/torrent/get_all", s.requireAuth(s.handleGetAllTorrents))
-	s.mux.HandleFunc("POST /api/v1/torrent/download", s.requireAuth(s.handleDownloadTorrent))
-	s.mux.HandleFunc("POST /api/v1/torrent/retry", s.requireAuth(s.handleRetryTorrent))
-	s.mux.HandleFunc("POST /api/v1/torrent/delete", s.requireAuth(s.handleDeleteTorrent))
-	s.mux.HandleFunc("POST /api/v1/torrent/disable", s.requireAuth(s.handleDisableTorrent))
+	s.mux.HandleFunc("GET /api/v1/torrent/get_all", s.requireAuth(s.requireDB(s.handleGetAllTorrents)))
+	s.mux.HandleFunc("POST /api/v1/torrent/download", s.requireAuth(s.requireDB(s.requireProgram(s.handleDownloadTorrent))))
+	s.mux.HandleFunc("POST /api/v1/torrent/retry", s.requireAuth(s.requireProgram(s.handleRetryTorrent)))
+	s.mux.HandleFunc("POST /api/v1/torrent/delete", s.requireAuth(s.requireDB(s.handleDeleteTorrent)))
+	s.mux.HandleFunc("POST /api/v1/torrent/disable", s.requireAuth(s.requireDB(s.handleDisableTorrent)))
 
 	if webuiFS != nil {
 		s.mux.Handle("/", http.FileServerFS(webuiFS))

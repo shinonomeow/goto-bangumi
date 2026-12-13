@@ -41,7 +41,7 @@ func New(client HTTPClient, cfg *conf.RssParserConfig) *Parser {
 
 // httpClient 返回当前 Parser 使用的 HTTP 客户端，未显式注入时回退到 network.Default()。
 func (p *Parser) httpClient() HTTPClient {
-	if p != nil && p.client != nil {
+	if p.client != nil {
 		return p.client
 	}
 	return network.Default()
@@ -49,9 +49,6 @@ func (p *Parser) httpClient() HTTPClient {
 
 // DefaultFilters 返回当前 Parser 配置的默认包含与排除正则规则。
 func (p *Parser) DefaultFilters() (include, exclude string) {
-	if p == nil {
-		return "", ""
-	}
 	return p.include, p.exclude
 }
 
@@ -84,7 +81,7 @@ func Init(client HTTPClient, cfg *conf.RssParserConfig) {
 }
 
 // Analyse 使用默认 Parser 对种子输入执行多源聚合解析。
-func Analyse(ctx context.Context, in AnalyseInput) (*AnalyseResult, error) {
+func Analyse(ctx context.Context, in AnalyseInput) (AnalyseResult, error) {
 	return Default().Analyse(ctx, in)
 }
 

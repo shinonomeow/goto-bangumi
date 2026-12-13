@@ -103,9 +103,6 @@ func TestAnalyse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyse() error = %v, want nil", err)
 	}
-	if res == nil || res.Anime == nil {
-		t.Fatal("Analyse() = nil, want non-nil")
-	}
 	got := res.Anime
 	if got.Title != "弹珠汽水瓶里的千岁同学" {
 		t.Errorf("Title = %v, want 弹珠汽水瓶里的千岁同学", got.Title)
@@ -222,9 +219,6 @@ func TestAnalyse_AllExternalNotFoundFallsBackToMeta(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyse() error = %v, want nil", err)
 	}
-	if res == nil || res.Anime == nil {
-		t.Fatal("Analyse() = nil, want non-nil")
-	}
 	if len(res.Anime.Sources) != 0 {
 		t.Errorf("expected empty Sources, got %+v", res.Anime.Sources)
 	}
@@ -255,8 +249,8 @@ func TestAnalyse_TMDBUnauthorizedAborts(t *testing.T) {
 	if !errors.Is(err, apperrors.ErrConfig) {
 		t.Fatalf("Analyse() error = %v, want ErrConfig", err)
 	}
-	if res != nil {
-		t.Errorf("Analyse() = %+v, want nil on ErrConfig abort", res)
+	if res.Anime != nil {
+		t.Errorf("Analyse() = %+v, want zero result on ErrConfig abort", res)
 	}
 }
 
@@ -274,8 +268,8 @@ func TestAnalyse_MikanServerErrorAborts(t *testing.T) {
 	if err == nil || !apperrors.IsRetryable(err) {
 		t.Fatalf("Analyse() error = %v, want retryable ErrTransient", err)
 	}
-	if res != nil {
-		t.Errorf("Analyse() = %+v, want nil on transient abort", res)
+	if res.Anime != nil {
+		t.Errorf("Analyse() = %+v, want zero result on transient abort", res)
 	}
 }
 
@@ -292,8 +286,8 @@ func TestAnalyse_CanceledAborts(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Analyse() error = %v, want context.Canceled", err)
 	}
-	if res != nil {
-		t.Errorf("Analyse() = %+v, want nil on abort", res)
+	if res.Anime != nil {
+		t.Errorf("Analyse() = %+v, want zero result on abort", res)
 	}
 }
 
@@ -324,7 +318,7 @@ func TestAnimeSources_ToAnimeResult(t *testing.T) {
 		{
 			name: "Mikan与TMDB均有：标题封面优先Mikan，季度年份以TMDB为准",
 			src: animeSources{
-				meta:  &TitleMeta{Title: "本地标题", Season: 1},
+				meta:  TitleMeta{Title: "本地标题", Season: 1},
 				mikan: mikanItem,
 				tmdb:  tmdbItem,
 			},
@@ -336,7 +330,7 @@ func TestAnimeSources_ToAnimeResult(t *testing.T) {
 		{
 			name: "仅TMDB（新番早期Mikan未收录）",
 			src: animeSources{
-				meta: &TitleMeta{Title: "本地标题", Season: 1},
+				meta: TitleMeta{Title: "本地标题", Season: 1},
 				tmdb: tmdbItem,
 			},
 			wantTitle:  tmdbItem.Title,
@@ -347,7 +341,7 @@ func TestAnimeSources_ToAnimeResult(t *testing.T) {
 		{
 			name: "仅Mikan（TMDB未收录）",
 			src: animeSources{
-				meta:  &TitleMeta{Title: "本地标题", Season: 3},
+				meta:  TitleMeta{Title: "本地标题", Season: 3},
 				mikan: mikanItem,
 			},
 			wantTitle:  mikanItem.OfficialTitle,
@@ -358,7 +352,7 @@ func TestAnimeSources_ToAnimeResult(t *testing.T) {
 		{
 			name: "外部源均缺失，回退本地解析结果",
 			src: animeSources{
-				meta: &TitleMeta{Title: "本地标题", Season: 2},
+				meta: TitleMeta{Title: "本地标题", Season: 2},
 			},
 			wantTitle:  "本地标题",
 			wantPoster: "",
@@ -368,7 +362,7 @@ func TestAnimeSources_ToAnimeResult(t *testing.T) {
 		{
 			name: "所有季度均为0时默认第1季",
 			src: animeSources{
-				meta: &TitleMeta{Title: "本地标题", Season: 0},
+				meta: TitleMeta{Title: "本地标题", Season: 0},
 			},
 			wantTitle:  "本地标题",
 			wantPoster: "",

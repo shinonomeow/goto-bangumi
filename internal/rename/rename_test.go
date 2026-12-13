@@ -37,17 +37,18 @@ func TestRename_SingleFile(t *testing.T) {
 	dlClient := setupMockClient()
 	r := New(nil, dlClient)
 
-	torrent := &model.Torrent{
-		DownloadUID: "1317e47882474c771e29ed2271b282fbfb56e7d2",
-		Name:        "[Dynamis One] [Oshi no Ko] - 26 (ABEMA 1920x1080 AVC AAC MP4) [8DF340A3].mp4",
-	}
 	anime := &model.Anime{
 		Title:  "我推的孩子",
 		Season: 2,
 	}
+	torrent := &model.Torrent{
+		DownloadUID: "1317e47882474c771e29ed2271b282fbfb56e7d2",
+		Name:        "[Dynamis One] [Oshi no Ko] - 26 (ABEMA 1920x1080 AVC AAC MP4) [8DF340A3].mp4",
+		Anime:       anime,
+	}
 
 	ctx := context.Background()
-	if err := r.Rename(ctx, torrent, anime); err != nil {
+	if err := r.Rename(ctx, torrent); err != nil {
 		t.Fatalf("Rename() error = %v", err)
 	}
 
@@ -77,19 +78,20 @@ func TestRename_SingleFileWithYearAndGroup(t *testing.T) {
 	dlClient := setupMockClient()
 	r := New(nil, dlClient)
 
-	torrent := &model.Torrent{
-		DownloadUID: "1317e47882474c771e29ed2271b282fbfb56e7d2",
-		Name:        "[Dynamis One] [Oshi no Ko] - 26 (ABEMA 1920x1080 AVC AAC MP4) [8DF340A3].mp4",
-	}
 	anime := &model.Anime{
 		Title:       "【我推的孩子】",
 		CustomTitle: "我推的孩子",
 		Season:      2,
 		Year:        "2024",
 	}
+	torrent := &model.Torrent{
+		DownloadUID: "1317e47882474c771e29ed2271b282fbfb56e7d2",
+		Name:        "[Dynamis One] [Oshi no Ko] - 26 (ABEMA 1920x1080 AVC AAC MP4) [8DF340A3].mp4",
+		Anime:       anime,
+	}
 
 	ctx := context.Background()
-	if err := r.Rename(ctx, torrent, anime); err != nil {
+	if err := r.Rename(ctx, torrent); err != nil {
 		t.Fatalf("Rename() error = %v", err)
 	}
 
@@ -144,7 +146,7 @@ func TestRename_MultipleFiles_UpdatesEpisodeProgress(t *testing.T) {
 		t.Fatalf("Create torrent: %v", err)
 	}
 
-	if err := r.Rename(ctx, torrent, anime); err != nil {
+	if err := r.Rename(ctx, torrent); err != nil {
 		t.Fatalf("Rename() error = %v", err)
 	}
 
@@ -217,7 +219,7 @@ func TestRename_WithSubscriptionOffset(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if err := r.Rename(ctx, torrent, anime); err != nil {
+	if err := r.Rename(ctx, torrent); err != nil {
 		t.Fatalf("Rename() error = %v", err)
 	}
 
@@ -248,7 +250,7 @@ func TestRename_NilAnime_FallbackToGetAnime(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if err := r.Rename(ctx, torrent, nil); err != nil {
+	if err := r.Rename(ctx, torrent); err != nil {
 		t.Fatalf("Rename() error = %v", err)
 	}
 
@@ -289,17 +291,18 @@ func TestRename_SkipSameFilename(t *testing.T) {
 	}, []string{alreadyRenamed})
 
 	r := New(nil, dlClient)
-	torrent := &model.Torrent{
-		DownloadUID: hash,
-		Name:        alreadyRenamed,
-	}
 	anime := &model.Anime{
 		Title:  "败犬女主太多了",
 		Season: 1,
 	}
+	torrent := &model.Torrent{
+		DownloadUID: hash,
+		Name:        alreadyRenamed,
+		Anime:       anime,
+	}
 
 	ctx := context.Background()
-	if err := r.Rename(ctx, torrent, anime); err != nil {
+	if err := r.Rename(ctx, torrent); err != nil {
 		t.Fatalf("Rename() error = %v", err)
 	}
 
@@ -339,17 +342,18 @@ func TestRename_SkipPoint5(t *testing.T) {
 	}, []string{point5File})
 
 	r := New(nil, dlClient)
-	torrent := &model.Torrent{
-		DownloadUID: hash,
-		Name:        point5File,
-	}
 	anime := &model.Anime{
 		Title:  "关于我转生变成史莱姆这档事",
 		Season: 3,
 	}
+	torrent := &model.Torrent{
+		DownloadUID: hash,
+		Name:        point5File,
+		Anime:       anime,
+	}
 
 	ctx := context.Background()
-	if err := r.Rename(ctx, torrent, anime); err != nil {
+	if err := r.Rename(ctx, torrent); err != nil {
 		t.Fatalf("Rename() error = %v", err)
 	}
 
@@ -446,10 +450,11 @@ func TestRename_MixedSubGroups(t *testing.T) {
 			torrent := &model.Torrent{
 				DownloadUID: tt.hash,
 				Name:        tt.file,
+				Anime:       tt.anime,
 			}
 
 			ctx := context.Background()
-			if err := r.Rename(ctx, torrent, tt.anime); err != nil {
+			if err := r.Rename(ctx, torrent); err != nil {
 				t.Fatalf("Rename() error = %v", err)
 			}
 

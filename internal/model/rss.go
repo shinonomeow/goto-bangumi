@@ -30,8 +30,5 @@ func (RSSFeed) TableName() string {
 
 // IsAggregate 报告该订阅源是否为聚合类（仅明确为单番单组时返回 false，其余默认返回 true）。
 func (f *RSSFeed) IsAggregate() bool {
-	if f == nil {
-		return true
-	}
 	return f.Scope != ScopeBangumiSubgroup
 }

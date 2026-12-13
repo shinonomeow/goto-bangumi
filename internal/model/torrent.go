@@ -75,9 +75,6 @@ func (t *Torrent) IsRenamed() bool {
 
 // EffectiveSavePath 计算该种子应投递到的保存相对路径（优先取关联规则路径，其次取番剧季默认路径）。
 func (t *Torrent) EffectiveSavePath() string {
-	if t == nil {
-		return ""
-	}
 	if t.Subscription != nil {
 		return t.Subscription.EffectiveSavePath(t.Anime)
 	}
@@ -89,7 +86,7 @@ func (t *Torrent) EffectiveSavePath() string {
 
 // EffectiveOffset 返回关联规则配置的集数偏移量（无关联规则时为 0）。
 func (t *Torrent) EffectiveOffset() int {
-	if t != nil && t.Subscription != nil {
+	if t.Subscription != nil {
 		return t.Subscription.Offset
 	}
 	return 0

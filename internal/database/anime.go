@@ -96,7 +96,7 @@ func findMatchingAnimeTx(tx *gorm.DB, candidate *model.Anime) (*model.Anime, err
 
 	// 1. Mikan / BgmTV 精确季源优先
 	for _, exact := range []*model.AnimeSource{inMikan, inBgm} {
-		if exact == nil || strings.TrimSpace(exact.ExternalID) == "" {
+		if exact == nil || exact.ExternalID == "" {
 			continue
 		}
 		var src model.AnimeSource
@@ -105,7 +105,7 @@ func findMatchingAnimeTx(tx *gorm.DB, candidate *model.Anime) (*model.Anime, err
 			First(&src).Error
 		if err == nil {
 			var found model.Anime
-			if err := preloadAnimeDetails(tx).First(&found, src.AnimeID).Error; err != nil {
+			if err := tx.First(&found, src.AnimeID).Error; err != nil {
 				return nil, err
 			}
 			return &found, nil
@@ -116,7 +116,7 @@ func findMatchingAnimeTx(tx *gorm.DB, candidate *model.Anime) (*model.Anime, err
 	}
 
 	// 2. TMDB (external_id, season) 匹配（附带分割季冲突保护）
-	if inTMDB != nil && strings.TrimSpace(inTMDB.ExternalID) != "" {
+	if inTMDB != nil && inTMDB.ExternalID != "" {
 		tmdbSeason := inTMDB.Season
 		if tmdbSeason <= 0 {
 			tmdbSeason = candidate.Season
@@ -130,7 +130,7 @@ func findMatchingAnimeTx(tx *gorm.DB, candidate *model.Anime) (*model.Anime, err
 		}
 		for _, src := range tmdbSources {
 			var cand model.Anime
-			if err := preloadAnimeDetails(tx).First(&cand, src.AnimeID).Error; err != nil {
+			if err := tx.Preload("Sources").First(&cand, src.AnimeID).Error; err != nil {
 				if errors.Is(err, apperrors.ErrNotFound) {
 					continue
 				}
@@ -145,11 +145,9 @@ func findMatchingAnimeTx(tx *gorm.DB, candidate *model.Anime) (*model.Anime, err
 
 	// 3. 无任何外部数据源时，按 (标题, 季度) 幂等查重
 	if len(candidate.Sources) == 0 {
-		title := candidate.EffectiveTitle()
-		if title != "" {
+		if title := candidate.EffectiveTitle(); title != "" {
 			var found model.Anime
-			err := preloadAnimeDetails(tx).
-				Where("(title = ? OR custom_title = ?) AND season = ?", title, title, candidate.Season).
+			err := tx.Where("(title = ? OR custom_title = ?) AND season = ?", title, title, candidate.Season).
 				Order("id ASC").
 				First(&found).Error
 			if err == nil {
@@ -188,13 +186,8 @@ func createNewAnimeTx(tx *gorm.DB, candidate *model.Anime) error {
 
 	if len(sources) > 0 {
 		candidate.ApplySources(sources, candidate.Title, candidate.Season, candidate.Year)
-	}
-	if candidate.Weekday < model.WeekdayUnknown || candidate.Weekday > 6 {
-		if w := model.ParseWeekday(candidate.AirDate); w != model.WeekdayUnknown {
-			candidate.Weekday = w
-		} else {
-			candidate.Weekday = model.WeekdayUnknown
-		}
+	} else {
+		candidate.NormalizeWeekday()
 	}
 
 	if err := tx.Omit(clause.Associations).Create(candidate).Error; err != nil {

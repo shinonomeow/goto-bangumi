@@ -3,12 +3,16 @@
 package parser
 
 import (
+	"cmp"
 	"errors"
 	"log/slog"
 	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/rss"
 
 	anititleparser "github.com/shinonomeow/AniTitleParser"
 )
@@ -109,21 +113,90 @@ func InitTitleRules() {
 }
 
 // ParseTitle 使用 AniTitleParser 解析视频/种子标题，并转换为纯内存 TitleMeta。
-func ParseTitle(title string) *TitleMeta {
-	rules := titleRules.Load()
-	if rules == nil {
-		rules = anititleparser.DefaultRules()
+func ParseTitle(title string) TitleMeta {
+	return toTitleMeta(anititleparser.NewWithRules(titleRules.Load()).Parse(title))
+}
+
+// EnrichAniBT 用 AniBT 结构化扩展字段优先覆盖本地标题解析结果，缺失或无效项保留本地解析值。
+func EnrichAniBT(meta TitleMeta, anibt *rss.AniBTItem) TitleMeta {
+	if anibt == nil {
+		return meta
 	}
-	return toTitleMeta(anititleparser.NewWithRules(rules).Parse(title))
+	meta.Group = cmp.Or(anibt.GroupName, meta.Group)
+	meta.Resolution = cmp.Or(anibt.Resolution, meta.Resolution)
+	meta.Title = cmp.Or(anibt.AnimeTitle, meta.Title)
+	if !meta.Collection && anibt.Episode != "" {
+		if ep, err := strconv.Atoi(anibt.Episode); err == nil && ep > 0 {
+			meta.Episode = ep
+		}
+	}
+	if vStr, ok := strings.CutPrefix(strings.ToLower(anibt.Version), "v"); ok {
+		if v, err := strconv.Atoi(vStr); err == nil && v > 0 {
+			meta.Version = v
+		}
+	}
+	return meta
+}
+
+// BuildTorrent 基于解析出的标题元数据、关联番剧与追番规则构造待入队的 Torrent 模型，
+// 统一处理单集/合集集数偏移（Offset）、版本号兜底与外键绑定。
+func BuildTorrent(
+	link, name, homepage string,
+	meta TitleMeta,
+	anime *model.Anime,
+	sub *model.Subscription,
+	rssID *uint,
+) *model.Torrent {
+	var animeID, subID *uint
+	if anime != nil {
+		animeID = model.UintPtr(anime.ID)
+	}
+	offset := 0
+	if sub != nil {
+		offset = sub.Offset
+		subID = model.UintPtr(sub.ID)
+	}
+
+	rawEp := meta.Episode
+	stdEp := 0
+	var epEnd *int
+	if meta.Collection {
+		if meta.EpisodeStart > 0 {
+			rawEp = meta.EpisodeStart
+			stdEp = max(meta.EpisodeStart+offset, 0)
+		}
+		if meta.EpisodeEnd > 0 {
+			end := max(meta.EpisodeEnd+offset, 0)
+			epEnd = &end
+		}
+	} else if meta.Episode > 0 {
+		stdEp = max(meta.Episode+offset, 0)
+	}
+
+	return &model.Torrent{
+		Link:           link,
+		AnimeID:        animeID,
+		SubscriptionID: subID,
+		RSSID:          rssID,
+		Name:           name,
+		Homepage:       homepage,
+		Subgroup:       meta.Group,
+		Resolution:     meta.Resolution,
+		RawEpisode:     rawEp,
+		Episode:        stdEp,
+		EpisodeEnd:     epEnd,
+		IsSpecial:      meta.Point5,
+		Version:        meta.EffectiveVersion(),
+		Status:         model.TorrentPending,
+		Anime:          anime,
+		Subscription:   sub,
+	}
 }
 
 // toTitleMeta 将上游 anititleparser.Metadata 映射为项目内部纯内存 TitleMeta。
-func toTitleMeta(m *anititleparser.Metadata) *TitleMeta {
+func toTitleMeta(m *anititleparser.Metadata) TitleMeta {
 	if m == nil {
-		return &TitleMeta{
-			Season:  1,
-			Version: 1,
-		}
+		return TitleMeta{}
 	}
 
 	year := ""
@@ -131,7 +204,7 @@ func toTitleMeta(m *anititleparser.Metadata) *TitleMeta {
 		year = strconv.Itoa(m.Year)
 	}
 
-	return &TitleMeta{
+	return TitleMeta{
 		Title:        m.Title,
 		Season:       m.Season,
 		SeasonRaw:    m.SeasonRaw,

@@ -2,12 +2,10 @@ package database
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 
 	"gorm.io/gorm"
@@ -64,22 +62,54 @@ func (t *TorrentDB) CreateIfNotExists(ctx context.Context, torrent *model.Torren
 	return true, nil
 }
 
-// Update 更新或写入种子记录（不级联修改关联的 Anime / Subscription / RSSFeed）。
+// Update 更新已有种子记录（要求已设置主键 ID，不级联修改关联的 Anime / Subscription / RSSFeed）。
 func (t *TorrentDB) Update(ctx context.Context, torrent *model.Torrent) error {
 	normalizeTorrentDefaults(torrent)
-	if torrent.ID == 0 {
-		existing, err := t.GetByURL(ctx, torrent.Link)
-		if err != nil && !errors.Is(err, apperrors.ErrNotFound) {
-			return err
-		}
-		if existing != nil {
-			torrent.ID = existing.ID
-			if torrent.CreatedAt.IsZero() {
-				torrent.CreatedAt = existing.CreatedAt
-			}
-		}
-	}
 	return t.gorm.WithContext(ctx).Omit(clause.Associations).Save(torrent).Error
+}
+
+// UpsertDisabled 原子将指定 link 标记为 disabled 并清空失败信息（记录不存在时插入 disabled 占位记录）。
+// 对已存在的记录仅在原 Name/Homepage 为空时补填，不覆盖已有名称与下载状态元数据。
+func (t *TorrentDB) UpsertDisabled(ctx context.Context, torrent *model.Torrent) error {
+	normalizeTorrentDefaults(torrent)
+	record := *torrent
+	record.ID = 0
+	record.Status = model.TorrentDisabled
+	record.FailedStage = ""
+	record.ErrorMsg = ""
+
+	updates := map[string]any{
+		"status":       model.TorrentDisabled,
+		"failed_stage": "",
+		"error_msg":    "",
+		"updated_at":   time.Now(),
+	}
+	if record.Name != "" {
+		updates["name"] = gorm.Expr("CASE WHEN name = '' THEN ? ELSE name END", record.Name)
+	}
+	if record.Homepage != "" {
+		updates["homepage"] = gorm.Expr("CASE WHEN homepage = '' THEN ? ELSE homepage END", record.Homepage)
+	}
+	if record.AnimeID != nil {
+		updates["anime_id"] = *record.AnimeID
+	}
+	if record.SubscriptionID != nil {
+		updates["subscription_id"] = *record.SubscriptionID
+	}
+	if record.RSSID != nil {
+		updates["rss_id"] = *record.RSSID
+	}
+
+	if err := t.gorm.WithContext(ctx).
+		Omit(clause.Associations).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "link"}},
+			DoUpdates: clause.Assignments(updates),
+		}).
+		Create(&record).Error; err != nil {
+		return fmt.Errorf("upsert disabled torrent (link=%s): %w", record.Link, err)
+	}
+	return nil
 }
 
 // MarkDownloading CAS 状态流转：pending -> downloading，记录下载器 UID 与推送时间。
@@ -151,21 +181,6 @@ func (t *TorrentDB) MarkFailed(ctx context.Context, link string, from model.Torr
 		})
 	if res.Error != nil {
 		return false, fmt.Errorf("mark torrent failed (link=%s): %w", link, res.Error)
-	}
-	return res.RowsAffected > 0, nil
-}
-
-// MarkDisabled 将种子标记为已禁用（清空失败信息）。
-func (t *TorrentDB) MarkDisabled(ctx context.Context, link string) (bool, error) {
-	res := t.gorm.WithContext(ctx).Model(&model.Torrent{}).
-		Where("link = ?", link).
-		Updates(map[string]any{
-			"status":       model.TorrentDisabled,
-			"failed_stage": "",
-			"error_msg":    "",
-		})
-	if res.Error != nil {
-		return false, fmt.Errorf("mark torrent disabled (link=%s): %w", link, res.Error)
 	}
 	return res.RowsAffected > 0, nil
 }

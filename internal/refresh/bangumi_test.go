@@ -175,7 +175,7 @@ func TestRefreshFeed_FilterDirection(t *testing.T) {
 			URL:           rssURL,
 			ExcludeFilter: "不存在的排除关键字",
 			Enabled:       true,
-		}, nil)
+		}, &stubEnqueuer{db: db})
 
 		animes, err := db.Anime.List(ctx)
 		if err != nil || len(animes) == 0 {
@@ -192,7 +192,7 @@ func TestRefreshFeed_FilterDirection(t *testing.T) {
 			URL:           rssURL,
 			IncludeFilter: "不存在的包含关键字",
 			Enabled:       true,
-		}, nil)
+		}, &stubEnqueuer{db: db})
 
 		animes, err := db.Anime.List(ctx)
 		if err != nil || len(animes) != 0 {
@@ -318,5 +318,44 @@ func TestRefreshFeed_DisabledAnimeNeverResurrectsAndMultiSubgroupCoexists(t *tes
 	}
 	if gotCalls := externalAPICalls.Load() - callsBeforeRound2; gotCalls != 0 {
 		t.Fatalf("disabled anime triggered %d external metadata API calls in round 2, want 0", gotCalls)
+	}
+}
+
+// TestEnrichTitleMeta_AniBTPriority 验证 AniBT 结构化字段优先覆盖本地解析结果，缺失项回退本地解析值。
+func TestEnrichTitleMeta_AniBTPriority(t *testing.T) {
+	t.Parallel()
+
+	raw := parser.ParseTitle("[黒ネズミたち] The Anime「幻想水滸傳」 / Gensou Suikoden - 09 (ABEMA 1920x1080 AVC AAC MKV)")
+	got := parser.EnrichAniBT(raw, &rss.AniBTItem{
+		AnimeTitle: "幻想水浒传",
+		GroupName:  "Kirara Fantasia",
+		Resolution: "1080p",
+		Episode:    "10",
+		Version:    "v2",
+	})
+
+	if got.Title != "幻想水浒传" {
+		t.Errorf("Title = %q, want 幻想水浒传", got.Title)
+	}
+	if got.Group != "Kirara Fantasia" {
+		t.Errorf("Group = %q, want Kirara Fantasia", got.Group)
+	}
+	if got.Resolution != "1080p" {
+		t.Errorf("Resolution = %q, want 1080p", got.Resolution)
+	}
+	if got.Episode != 10 {
+		t.Errorf("Episode = %d, want 10", got.Episode)
+	}
+	if got.Version != 2 {
+		t.Errorf("Version = %d, want 2", got.Version)
+	}
+
+	// AniBT 字段为空或无效时保留本地解析值
+	fallback := parser.EnrichAniBT(raw, &rss.AniBTItem{
+		Episode: "0",
+		Version: "invalid",
+	})
+	if fallback.Title != raw.Title || fallback.Group != raw.Group || fallback.Episode != raw.Episode {
+		t.Errorf("fallback meta = %+v, want preserve raw %+v", fallback, raw)
 	}
 }

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -9,7 +11,6 @@ import (
 
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
-	"goto-bangumi/internal/rss"
 )
 
 type rssDTO struct {
@@ -58,23 +59,34 @@ func rssToDTO(feed *model.RSSFeed) rssDTO {
 	}
 }
 
-// resolveManualScope 在自动识别未得出明确 Scope 时，根据前端提交的 aggregate 标志映射收敛层级。
-func resolveManualScope(detected rss.Scope, reqAggregate bool) string {
-	if detected != rss.ScopeUnknown {
-		return string(detected)
+// applyTorrentToDTO 将数据库中的种子状态与解析字段回填到前端列表 DTO。
+func applyTorrentToDTO(dto *rssTorrentDTO, t *model.Torrent) {
+	if t == nil {
+		return
 	}
+	dto.TorrentID = t.ID
+	dto.Subgroup = t.Subgroup
+	dto.Episode = t.Episode
+	dto.Downloaded = t.IsDownloaded()
+	dto.Renamed = t.IsRenamed()
+	dto.Status = t.Status
+	dto.ErrorMsg = t.ErrorMsg
+}
+
+// detectRSSMeta 拉取 RSS 自动识别站点、收敛层级与频道标题；网络拉取失败时按前端提交的 aggregate 标志兜底。
+func (s *Server) detectRSSMeta(ctx context.Context, rawURL string, reqAggregate bool) (source, scope, title string) {
+	feed, err := s.rssClient.Fetch(ctx, rawURL)
+	if err == nil {
+		return string(feed.Source), string(feed.Scope), feed.Title
+	}
+	slog.Warn("[api] 自动识别 RSS 站点与类型失败，按提交参数兜底", "url", rawURL, "error", err)
 	if !reqAggregate {
-		// 仅在网络拉取失败无法识别或用户显式对通用源指定非聚合时使用单番单组标记
-		return string(rss.ScopeUnknown)
+		return "", model.ScopeBangumiSubgroup, ""
 	}
-	return string(rss.ScopeUnknown)
+	return "", "", ""
 }
 
 func (s *Server) handleListRSS(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	feeds, err := s.db.RSS.List(r.Context())
 	if err != nil {
 		slog.Error("[api] 获取 RSS 列表失败", "error", err)
@@ -89,10 +101,6 @@ func (s *Server) handleListRSS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	var body rssDTO
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS payload", "RSS 参数格式错误")
@@ -113,34 +121,13 @@ func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	name := strings.TrimSpace(body.Name)
-	var source, scope string
-	if feed, err := s.rssClient.Fetch(r.Context(), rawURL); err == nil {
-		source = string(feed.Source)
-		scope = string(feed.Scope)
-		if name == "" && feed.Title != "" {
-			name = feed.Title
-		}
-	} else {
-		slog.Warn("[api] 添加 RSS 时自动识别站点与类型失败，按提交参数保存", "url", rawURL, "error", err)
-		if !body.Aggregate {
-			scope = model.ScopeBangumiSubgroup
-		}
-	}
-	if name == "" {
-		name = rawURL
-	}
-	parserName := strings.TrimSpace(body.Parser)
-	if parserName == "" {
-		parserName = "tmdb"
-	}
-
+	source, scope, feedTitle := s.detectRSSMeta(r.Context(), rawURL, body.Aggregate)
 	item := &model.RSSFeed{
-		Name:          name,
+		Name:          cmp.Or(strings.TrimSpace(body.Name), feedTitle, rawURL),
 		URL:           rawURL,
 		Source:        source,
 		Scope:         scope,
-		Parser:        parserName,
+		Parser:        cmp.Or(strings.TrimSpace(body.Parser), "tmdb"),
 		IncludeFilter: body.IncludeFilter,
 		ExcludeFilter: body.ExcludeFilter,
 		Enabled:       true,
@@ -154,10 +141,6 @@ func (s *Server) handleAddRSS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateRSS(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "rss_id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
@@ -188,22 +171,11 @@ func (s *Server) handleUpdateRSS(w http.ResponseWriter, r *http.Request) {
 	existing.Name = strings.TrimSpace(body.Name)
 	existing.URL = newURL
 	if urlChanged {
-		if feed, err := s.rssClient.Fetch(r.Context(), newURL); err == nil {
-			existing.Source = string(feed.Source)
-			existing.Scope = resolveManualScope(feed.Scope, body.Aggregate)
-		} else {
-			slog.Warn("[api] 更新 RSS 链接时重新识别站点与类型失败", "id", id, "url", newURL, "error", err)
-			existing.Source = ""
-			if body.Aggregate {
-				existing.Scope = ""
-			} else {
-				existing.Scope = model.ScopeBangumiSubgroup
-			}
-		}
+		existing.Source, existing.Scope, _ = s.detectRSSMeta(r.Context(), newURL, body.Aggregate)
 	} else if existing.Source == "" {
-		if body.Aggregate && existing.Scope == model.ScopeBangumiSubgroup {
+		if body.Aggregate {
 			existing.Scope = ""
-		} else if !body.Aggregate && existing.Scope == "" {
+		} else {
 			existing.Scope = model.ScopeBangumiSubgroup
 		}
 	}
@@ -223,10 +195,6 @@ func (s *Server) handleUpdateRSS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteRSS(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "rss_id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
@@ -241,10 +209,6 @@ func (s *Server) handleDeleteRSS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteRSSMany(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	var ids []uint
 	if err := decodeJSON(r, &ids); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID list", "RSS ID 列表格式错误")
@@ -259,10 +223,6 @@ func (s *Server) handleDeleteRSSMany(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDisableRSS(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "rss_id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
@@ -277,10 +237,6 @@ func (s *Server) handleDisableRSS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDisableRSSMany(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	var ids []uint
 	if err := decodeJSON(r, &ids); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID list", "RSS ID 列表格式错误")
@@ -295,10 +251,6 @@ func (s *Server) handleDisableRSSMany(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnableRSSMany(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	var ids []uint
 	if err := decodeJSON(r, &ids); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID list", "RSS ID 列表格式错误")
@@ -313,10 +265,6 @@ func (s *Server) handleEnableRSSMany(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefreshAllRSS(w http.ResponseWriter, r *http.Request) {
-	if s.program == nil {
-		writeError(w, http.StatusNotAcceptable, "Program manager not available", "后台程序管理器未初始化")
-		return
-	}
 	if err := s.program.RefreshAllRSS(r.Context()); err != nil {
 		slog.Error("[api] 刷新全部 RSS 失败", "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to refresh RSS", "刷新 RSS 失败")
@@ -326,10 +274,6 @@ func (s *Server) handleRefreshAllRSS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefreshRSS(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil || s.program == nil {
-		writeError(w, http.StatusNotAcceptable, "Service not available", "后台服务未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "rss_id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
@@ -353,10 +297,6 @@ func (s *Server) handleRefreshRSS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetRSSTorrents(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "rss_id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid RSS ID", "无效的 RSS ID")
@@ -400,15 +340,7 @@ func (s *Server) handleGetRSSTorrents(w http.ResponseWriter, r *http.Request) {
 			URL:      it.TorrentURL,
 			Homepage: mikanHomepage(it),
 		}
-		if existing := existingByLink[it.TorrentURL]; existing != nil {
-			dto.TorrentID = existing.ID
-			dto.Subgroup = existing.Subgroup
-			dto.Episode = existing.Episode
-			dto.Downloaded = existing.IsDownloaded()
-			dto.Renamed = existing.IsRenamed()
-			dto.Status = existing.Status
-			dto.ErrorMsg = existing.ErrorMsg
-		}
+		applyTorrentToDTO(&dto, existingByLink[it.TorrentURL])
 		res = append(res, dto)
 	}
 	writeJSON(w, http.StatusOK, res)

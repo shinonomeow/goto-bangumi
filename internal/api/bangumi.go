@@ -156,10 +156,6 @@ func animeToDTO(a *model.Anime, downloadedEps int) bangumiDTO {
 }
 
 func (s *Server) handleGetAllBangumi(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	list, err := s.db.Anime.List(r.Context())
 	if err != nil {
 		slog.Error("[api] 获取番剧列表失败", "error", err)
@@ -184,10 +180,6 @@ func (s *Server) handleGetAllBangumi(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetBangumi(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
@@ -207,10 +199,6 @@ func (s *Server) handleGetBangumi(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateBangumi(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
@@ -273,6 +261,27 @@ func (s *Server) handleUpdateBangumi(w http.ResponseWriter, r *http.Request) {
 	writeSuccess(w, "Bangumi rule updated.", "番剧规则已更新。")
 }
 
+// applyTopLevelSubscription 将前端顶层平铺规则字段应用到指定追番规则。
+func applyTopLevelSubscription(sub *model.Subscription, anime *model.Anime, body bangumiDTO, rssID *uint) {
+	sub.Offset = body.Offset
+	sub.IncludeFilter = body.IncludeFilter
+	sub.ExcludeFilter = body.ExcludeFilter
+	sub.EpsCollect = body.EpsCollect
+	if rssID != nil {
+		sub.RSSID = rssID
+	}
+	if sp := strings.TrimSpace(body.SavePath); sp != "" && sp != anime.SavePath() {
+		sub.SavePath = sp
+	}
+}
+
+func subscriptionRuleFieldsEqual(a subscriptionDTO, b *model.Subscription) bool {
+	return a.Offset == b.Offset &&
+		a.IncludeFilter == b.IncludeFilter &&
+		a.ExcludeFilter == b.ExcludeFilter &&
+		a.EpsCollect == b.EpsCollect
+}
+
 func (s *Server) updateAnimeSubscriptions(ctx context.Context, anime *model.Anime, body bangumiDTO) error {
 	var rssID *uint
 	if link := strings.TrimSpace(body.RSSLink); link != "" {
@@ -281,84 +290,53 @@ func (s *Server) updateAnimeSubscriptions(ctx context.Context, anime *model.Anim
 		}
 	}
 
-	oldPrimary := primarySubscription(anime.Subscriptions)
-	topChanged := oldPrimary != nil && (body.Offset != oldPrimary.Offset ||
-		body.IncludeFilter != oldPrimary.IncludeFilter ||
-		body.ExcludeFilter != oldPrimary.ExcludeFilter ||
-		body.EpsCollect != oldPrimary.EpsCollect)
-
-	if len(body.Subscriptions) > 0 {
-		for _, item := range body.Subscriptions {
-			if item.ID == 0 {
-				continue
-			}
-			sub, err := s.db.Subscription.GetByID(ctx, item.ID)
-			if err != nil || sub.AnimeID != anime.ID {
-				continue
-			}
-			// 兼容仅修改顶层字段并原样回传 subscriptions 数组的现有前端请求
-			if oldPrimary != nil && item.ID == oldPrimary.ID && topChanged &&
-				item.Offset == oldPrimary.Offset &&
-				item.IncludeFilter == oldPrimary.IncludeFilter &&
-				item.ExcludeFilter == oldPrimary.ExcludeFilter &&
-				item.EpsCollect == oldPrimary.EpsCollect {
-				sub.Offset = body.Offset
-				sub.IncludeFilter = body.IncludeFilter
-				sub.ExcludeFilter = body.ExcludeFilter
-				sub.EpsCollect = body.EpsCollect
-				if rssID != nil {
-					sub.RSSID = rssID
-				}
-				if sp := strings.TrimSpace(body.SavePath); sp != "" && sp != anime.SavePath() {
-					sub.SavePath = sp
-				}
-			} else {
-				sub.Offset = item.Offset
-				sub.IncludeFilter = item.IncludeFilter
-				sub.ExcludeFilter = item.ExcludeFilter
-				sub.EpsCollect = item.EpsCollect
-				sub.Enabled = item.Enabled
-				if item.SavePath != anime.SavePath() {
-					sub.SavePath = strings.TrimSpace(item.SavePath)
-				}
-			}
-			if err := s.db.Subscription.Update(ctx, sub); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
 	primary := primarySubscription(anime.Subscriptions)
-	if primary == nil {
-		sub := &model.Subscription{
-			AnimeID:       anime.ID,
-			RSSID:         rssID,
-			Subgroup:      strings.TrimSpace(body.GroupName),
-			Offset:        body.Offset,
-			IncludeFilter: body.IncludeFilter,
-			ExcludeFilter: body.ExcludeFilter,
-			EpsCollect:    body.EpsCollect,
-			Enabled:       true,
+	if len(body.Subscriptions) == 0 {
+		if primary == nil {
+			sub := &model.Subscription{
+				AnimeID:  anime.ID,
+				Subgroup: strings.TrimSpace(body.GroupName),
+				Enabled:  true,
+			}
+			applyTopLevelSubscription(sub, anime, body, rssID)
+			_, _, err := s.db.Subscription.GetOrCreate(ctx, sub)
+			return err
 		}
-		if sp := strings.TrimSpace(body.SavePath); sp != "" && sp != anime.SavePath() {
-			sub.SavePath = sp
-		}
-		_, _, err := s.db.Subscription.GetOrCreate(ctx, sub)
-		return err
+		applyTopLevelSubscription(primary, anime, body, rssID)
+		return s.db.Subscription.Update(ctx, primary)
 	}
 
-	primary.Offset = body.Offset
-	primary.EpsCollect = body.EpsCollect
-	primary.IncludeFilter = body.IncludeFilter
-	primary.ExcludeFilter = body.ExcludeFilter
-	if rssID != nil {
-		primary.RSSID = rssID
+	topChanged := primary != nil && (body.Offset != primary.Offset ||
+		body.IncludeFilter != primary.IncludeFilter ||
+		body.ExcludeFilter != primary.ExcludeFilter ||
+		body.EpsCollect != primary.EpsCollect)
+
+	for _, item := range body.Subscriptions {
+		if item.ID == 0 {
+			continue
+		}
+		sub, err := s.db.Subscription.GetByID(ctx, item.ID)
+		if err != nil || sub.AnimeID != anime.ID {
+			continue
+		}
+		// 现有前端编辑弹窗仅修改顶层字段并原样回传 subscriptions 数组，此时将顶层改动同步至主规则
+		if primary != nil && item.ID == primary.ID && topChanged && subscriptionRuleFieldsEqual(item, primary) {
+			applyTopLevelSubscription(sub, anime, body, rssID)
+		} else {
+			sub.Offset = item.Offset
+			sub.IncludeFilter = item.IncludeFilter
+			sub.ExcludeFilter = item.ExcludeFilter
+			sub.EpsCollect = item.EpsCollect
+			sub.Enabled = item.Enabled
+			if item.SavePath != anime.SavePath() {
+				sub.SavePath = strings.TrimSpace(item.SavePath)
+			}
+		}
+		if err := s.db.Subscription.Update(ctx, sub); err != nil {
+			return err
+		}
 	}
-	if sp := strings.TrimSpace(body.SavePath); sp != "" && sp != anime.SavePath() {
-		primary.SavePath = sp
-	}
-	return s.db.Subscription.Update(ctx, primary)
+	return nil
 }
 
 func (s *Server) deleteAnimeFilesIfRequested(ctx context.Context, r *http.Request, ids []uint) error {
@@ -385,10 +363,6 @@ func (s *Server) deleteAnimeFilesIfRequested(ctx context.Context, r *http.Reques
 }
 
 func (s *Server) handleDeleteBangumi(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
@@ -411,10 +385,6 @@ func (s *Server) handleDeleteBangumi(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteBangumiMany(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	var ids []uint
 	if err := decodeJSON(r, &ids); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID list", "番剧 ID 列表格式错误")
@@ -437,10 +407,6 @@ func (s *Server) handleDeleteBangumiMany(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDisableBangumi(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
@@ -463,10 +429,6 @@ func (s *Server) handleDisableBangumi(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDisableBangumiMany(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	var ids []uint
 	if err := decodeJSON(r, &ids); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID list", "番剧 ID 列表格式错误")
@@ -489,10 +451,6 @@ func (s *Server) handleDisableBangumiMany(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleEnableBangumi(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	id, err := parseUintPathValue(r, "id")
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
@@ -511,10 +469,6 @@ func (s *Server) handleEnableBangumi(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleResetAllBangumi(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	if err := s.db.Anime.ResetAll(r.Context()); err != nil {
 		slog.Error("[api] 重置所有番剧规则失败", "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to reset bangumi rules", "重置番剧规则失败")
@@ -552,7 +506,7 @@ func (s *Server) handleGetPoster(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRefreshPosters(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil || s.posterStore == nil {
+	if s.posterStore == nil {
 		writeError(w, http.StatusInternalServerError, "Service not available", "海报服务未初始化")
 		return
 	}

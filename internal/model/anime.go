@@ -89,23 +89,17 @@ func NewAnime() *Anime {
 
 // EffectiveTitle 返回生效的番剧展示/重命名标题（用户手改优先，否则回退多源合成标题）。
 func (a *Anime) EffectiveTitle() string {
-	if a == nil {
-		return ""
-	}
 	return cmp.Or(strings.TrimSpace(a.CustomTitle), strings.TrimSpace(a.Title))
 }
 
 // EffectivePoster 返回生效的番剧海报地址（用户自定义优先，否则回退多源合成海报）。
 func (a *Anime) EffectivePoster() string {
-	if a == nil {
-		return ""
-	}
 	return cmp.Or(strings.TrimSpace(a.CustomPoster), strings.TrimSpace(a.PosterURL))
 }
 
 // EffectiveSeason 返回生效季号（小于等于 0 时回退为第 1 季）。
 func (a *Anime) EffectiveSeason() int {
-	if a == nil || a.Season <= 0 {
+	if a.Season <= 0 {
 		return 1
 	}
 	return a.Season
@@ -113,9 +107,6 @@ func (a *Anime) EffectiveSeason() int {
 
 // SavePath 返回番剧相对于下载器根目录的默认保存路径，格式为 Title (Year)/Season N。
 func (a *Anime) SavePath() string {
-	if a == nil {
-		return ""
-	}
 	folder := a.EffectiveTitle()
 	if a.Year != "" {
 		folder += " (" + a.Year + ")"
@@ -126,9 +117,6 @@ func (a *Anime) SavePath() string {
 
 // SourceByProvider 在已加载的 Sources 切片中查找指定 provider 的外部数据源快照。
 func (a *Anime) SourceByProvider(provider string) *AnimeSource {
-	if a == nil {
-		return nil
-	}
 	for i := range a.Sources {
 		if a.Sources[i].Provider == provider {
 			return &a.Sources[i]
@@ -137,74 +125,41 @@ func (a *Anime) SourceByProvider(provider string) *AnimeSource {
 	return nil
 }
 
-// ApplySources 按权威优先级从关联的外部源快照重新合成客观档案字段（不触碰 CustomTitle / CustomPoster）：
-//   - Title / PosterURL：Mikan（链接精确对应） > BgmTV > TMDB > 现有/兜底值
-//   - Season / Year：TMDB > Mikan > BgmTV > 现有/兜底值 > 1
-//   - OriginalTitle / TotalEpisodes / AirDate / BroadcastStatus：TMDB > BgmTV > 现有值
-func (a *Anime) ApplySources(sources []AnimeSource, fallbackTitle string, fallbackSeason int, fallbackYear string) {
-	if a == nil {
-		return
-	}
-	var mikan, bgm, tmdb *AnimeSource
-	for i := range sources {
-		switch sources[i].Provider {
-		case ProviderMikan:
-			mikan = &sources[i]
-		case ProviderBgmTV:
-			bgm = &sources[i]
-		case ProviderTMDB:
-			tmdb = &sources[i]
-		}
-	}
-
-	var mikanTitle, mikanPoster, mikanYear string
-	var mikanSeason int
-	if mikan != nil {
-		mikanTitle = mikan.Title
-		mikanPoster = mikan.PosterURL
-		mikanYear = mikan.Year
-		mikanSeason = mikan.Season
-	}
-
-	var bgmTitle, bgmOrigTitle, bgmPoster, bgmYear, bgmAirDate, bgmStatus string
-	var bgmSeason, bgmEps int
-	if bgm != nil {
-		bgmTitle = bgm.Title
-		bgmOrigTitle = bgm.OriginalTitle
-		bgmPoster = bgm.PosterURL
-		bgmYear = bgm.Year
-		bgmSeason = bgm.Season
-		bgmEps = bgm.EpisodeCount
-		bgmAirDate = bgm.AirDate
-		bgmStatus = bgm.BroadcastStatus
-	}
-
-	var tmdbTitle, tmdbOrigTitle, tmdbPoster, tmdbYear, tmdbAirDate, tmdbStatus string
-	var tmdbSeason, tmdbEps int
-	if tmdb != nil {
-		tmdbTitle = tmdb.Title
-		tmdbOrigTitle = tmdb.OriginalTitle
-		tmdbPoster = tmdb.PosterURL
-		tmdbYear = tmdb.Year
-		tmdbSeason = tmdb.Season
-		tmdbEps = tmdb.EpisodeCount
-		tmdbAirDate = tmdb.AirDate
-		tmdbStatus = tmdb.BroadcastStatus
-	}
-
-	a.Title = cmp.Or(mikanTitle, bgmTitle, tmdbTitle, a.Title, fallbackTitle)
-	a.OriginalTitle = cmp.Or(tmdbOrigTitle, bgmOrigTitle, a.OriginalTitle)
-	a.PosterURL = cmp.Or(mikanPoster, bgmPoster, tmdbPoster, a.PosterURL)
-	a.Season = cmp.Or(tmdbSeason, mikanSeason, bgmSeason, fallbackSeason, a.Season, 1)
-	a.Year = cmp.Or(tmdbYear, bgmYear, mikanYear, a.Year, fallbackYear)
-	a.TotalEpisodes = cmp.Or(tmdbEps, bgmEps, a.TotalEpisodes)
-	a.AirDate = cmp.Or(tmdbAirDate, bgmAirDate, a.AirDate)
-	a.BroadcastStatus = cmp.Or(tmdbStatus, bgmStatus, a.BroadcastStatus)
+// NormalizeWeekday 根据 AirDate 补算放送星期，并确保 Weekday 处于合法范围 [WeekdayUnknown, 6]。
+func (a *Anime) NormalizeWeekday() {
 	if w := ParseWeekday(a.AirDate); w != WeekdayUnknown {
 		a.Weekday = w
 	} else if a.Weekday < WeekdayUnknown || a.Weekday > 6 {
 		a.Weekday = WeekdayUnknown
 	}
+}
+
+// ApplySources 按权威优先级从关联的外部源快照重新合成客观档案字段（不触碰 CustomTitle / CustomPoster）：
+//   - Title / PosterURL：Mikan（链接精确对应） > BgmTV > TMDB > 现有/兜底值
+//   - Season / Year：TMDB > Mikan > BgmTV > 现有/兜底值 > 1
+//   - OriginalTitle / TotalEpisodes / AirDate / BroadcastStatus：TMDB > BgmTV > 现有值
+func (a *Anime) ApplySources(sources []AnimeSource, fallbackTitle string, fallbackSeason int, fallbackYear string) {
+	var mikan, bgm, tmdb AnimeSource
+	for _, s := range sources {
+		switch s.Provider {
+		case ProviderMikan:
+			mikan = s
+		case ProviderBgmTV:
+			bgm = s
+		case ProviderTMDB:
+			tmdb = s
+		}
+	}
+
+	a.Title = cmp.Or(mikan.Title, bgm.Title, tmdb.Title, a.Title, fallbackTitle)
+	a.OriginalTitle = cmp.Or(tmdb.OriginalTitle, bgm.OriginalTitle, a.OriginalTitle)
+	a.PosterURL = cmp.Or(mikan.PosterURL, bgm.PosterURL, tmdb.PosterURL, a.PosterURL)
+	a.Season = cmp.Or(tmdb.Season, mikan.Season, bgm.Season, fallbackSeason, a.Season, 1)
+	a.Year = cmp.Or(tmdb.Year, bgm.Year, mikan.Year, a.Year, fallbackYear)
+	a.TotalEpisodes = cmp.Or(tmdb.EpisodeCount, bgm.EpisodeCount, a.TotalEpisodes)
+	a.AirDate = cmp.Or(tmdb.AirDate, bgm.AirDate, a.AirDate)
+	a.BroadcastStatus = cmp.Or(tmdb.BroadcastStatus, bgm.BroadcastStatus, a.BroadcastStatus)
+	a.NormalizeWeekday()
 }
 
 // AnimeSource 统一外部数据源表模型（承载 TMDB / Mikan / Bangumi.tv 等站点原始快照）。

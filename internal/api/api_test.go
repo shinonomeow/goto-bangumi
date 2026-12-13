@@ -118,7 +118,7 @@ func (f *fakeProgram) DeleteDownloads(_ context.Context, hashes []string) error 
 	return nil
 }
 
-func (f *fakeProgram) SubmitDownload(ctx context.Context, torrent *model.Torrent, _ *model.Anime) error {
+func (f *fakeProgram) SubmitDownload(ctx context.Context, torrent *model.Torrent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.submitDownloadErr != nil {
@@ -936,9 +936,9 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 	const feedURL = "https://mikanani.me/RSS/Bangumi?bangumiId=3391&subgroupid=583"
 	const posterURL = "https://mikanani.me/images/Bangumi/202407/makeine.jpg"
 
-	env := newAPITestEnv(t, WithTorrentAnalyser(func(_ context.Context, _ parser.AnalyseInput) (*parser.AnalyseResult, error) {
-		return &parser.AnalyseResult{
-			Meta: &parser.TitleMeta{
+	env := newAPITestEnv(t, WithTorrentAnalyser(func(_ context.Context, _ parser.AnalyseInput) (parser.AnalyseResult, error) {
+		return parser.AnalyseResult{
+			Meta: parser.TitleMeta{
 				Title:      "败犬女主太多了",
 				Season:     1,
 				Group:      "ANi",

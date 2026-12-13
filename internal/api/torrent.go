@@ -21,6 +21,8 @@ type subscribeRequest struct {
 	RSS  rssDTO     `json:"rss"`
 }
 
+var errMissingTorrentRef = errors.New("torrent url or id is required")
+
 func mikanHomepage(item rss.Item) string {
 	if item.Mikan != nil {
 		return item.Mikan.Homepage
@@ -28,66 +30,9 @@ func mikanHomepage(item rss.Item) string {
 	return ""
 }
 
-func analyseInputFromRSSItem(item rss.Item) parser.AnalyseInput {
-	in := parser.AnalyseInput{
-		Name:     item.Title,
-		Homepage: mikanHomepage(item),
-	}
-	if item.AniBT != nil {
-		in.BgmID = item.AniBT.BgmID
-		in.AnimeTitle = item.AniBT.AnimeTitle
-		in.Subgroup = item.AniBT.GroupName
-	}
-	return in
-}
-
 func rssItemToTorrent(item rss.Item, anime *model.Anime, sub *model.Subscription, rssID *uint) *model.Torrent {
-	meta := parser.ParseTitle(item.Title)
-	offset := 0
-	var subID *uint
-	if sub != nil {
-		offset = sub.Offset
-		subID = model.UintPtr(sub.ID)
-	}
-	var animeID *uint
-	if anime != nil && anime.ID > 0 {
-		animeID = model.UintPtr(anime.ID)
-	}
-
-	rawEp := meta.Episode
-	stdEp := 0
-	var epEnd *int
-	if meta.Collection {
-		if meta.EpisodeStart > 0 {
-			rawEp = meta.EpisodeStart
-			stdEp = max(meta.EpisodeStart+offset, 0)
-		}
-		if meta.EpisodeEnd > 0 {
-			end := max(meta.EpisodeEnd+offset, 0)
-			epEnd = &end
-		}
-	} else if meta.Episode > 0 {
-		stdEp = max(meta.Episode+offset, 0)
-	}
-
-	return &model.Torrent{
-		Link:           item.TorrentURL,
-		AnimeID:        animeID,
-		SubscriptionID: subID,
-		RSSID:          rssID,
-		Name:           item.Title,
-		Homepage:       mikanHomepage(item),
-		Subgroup:       meta.Group,
-		Resolution:     meta.Resolution,
-		RawEpisode:     rawEp,
-		Episode:        stdEp,
-		EpisodeEnd:     epEnd,
-		IsSpecial:      meta.Point5,
-		Version:        meta.EffectiveVersion(),
-		Status:         model.TorrentPending,
-		Anime:          anime,
-		Subscription:   sub,
-	}
+	meta := parser.EnrichAniBT(parser.ParseTitle(item.Title), item.AniBT)
+	return parser.BuildTorrent(item.TorrentURL, item.Title, mikanHomepage(item), meta, anime, sub, rssID)
 }
 
 // saveAnimeAndSubscriptionFromDTO 将前端提交的番剧规则 DTO 持久化为 Anime + TitleMapping + Subscription。
@@ -115,15 +60,16 @@ func (s *Server) saveAnimeAndSubscriptionFromDTO(
 	if strings.HasPrefix(dto.PosterLink, "http://") || strings.HasPrefix(dto.PosterLink, "https://") {
 		anime.PosterURL = dto.PosterLink
 	}
-	if norm := parser.NormalizeTitle(titleRaw); norm != "" {
+	normRaw := parser.NormalizeTitle(titleRaw)
+	if normRaw != "" {
 		anime.TitleMappings = append(anime.TitleMappings, model.TitleMapping{
-			NormTitle: norm,
+			NormTitle: normRaw,
 			RawTitle:  titleRaw,
 			Season:    season,
 			Subgroup:  group,
 		})
 	}
-	if normOfficial := parser.NormalizeTitle(title); normOfficial != "" && normOfficial != parser.NormalizeTitle(titleRaw) {
+	if normOfficial := parser.NormalizeTitle(title); normOfficial != "" && normOfficial != normRaw {
 		anime.TitleMappings = append(anime.TitleMappings, model.TitleMapping{
 			NormTitle: normOfficial,
 			RawTitle:  title,
@@ -202,8 +148,8 @@ func (s *Server) handleAnalysisRSS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.analyseTorrent(r.Context(), analyseInputFromRSSItem(feed.Items[0]))
-	if err != nil || res == nil || res.Anime == nil {
+	res, err := s.analyseTorrent(r.Context(), parser.AnalyseInputFromRSS(feed.Items[0]))
+	if err != nil {
 		slog.Error("[api] 解析番剧元数据失败", "url", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to analyse RSS bangumi", "解析番剧信息失败")
 		return
@@ -213,23 +159,17 @@ func (s *Server) handleAnalysisRSS(w http.ResponseWriter, r *http.Request) {
 	preview.RSSLink = link
 	preview.IncludeFilter = res.IncludeFilter
 	preview.ExcludeFilter = res.ExcludeFilter
-	if res.Meta != nil {
-		preview.TitleRaw = cmp.Or(res.Meta.Title, preview.OfficialTitle)
-		preview.SeasonRaw = res.Meta.SeasonRaw
-		preview.GroupName = res.Meta.Group
-		preview.DPI = res.Meta.Resolution
-		preview.Source = res.Meta.Source
-		preview.Subtitle = res.Meta.Sub
-	}
+	preview.TitleRaw = cmp.Or(res.Meta.Title, preview.OfficialTitle)
+	preview.SeasonRaw = res.Meta.SeasonRaw
+	preview.GroupName = res.Meta.Group
+	preview.DPI = res.Meta.Resolution
+	preview.Source = res.Meta.Source
+	preview.Subtitle = res.Meta.Sub
 	writeJSON(w, http.StatusOK, preview)
 }
 
 // handleCollectRSS 旧番收集：保存番剧与规则并立即拉取该 RSS 符合过滤条件的全部新种子推送下载。
 func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil || s.program == nil {
-		writeError(w, http.StatusInternalServerError, "Service not available", "后台服务未初始化")
-		return
-	}
 	var body bangumiDTO
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi payload", "番剧规则参数格式错误")
@@ -274,7 +214,7 @@ func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
 		if !parser.FilterTorrent(t, sub.IncludeFilter, sub.ExcludeFilter) {
 			continue
 		}
-		if err := s.program.SubmitDownload(r.Context(), t, anime); err != nil {
+		if err := s.program.SubmitDownload(r.Context(), t); err != nil {
 			slog.Error("[api] 提交收集下载任务失败", "link", t.Link, "error", err)
 			writeError(w, http.StatusNotAcceptable, "Failed to submit download task", "提交下载任务失败")
 			return
@@ -285,10 +225,6 @@ func (s *Server) handleCollectRSS(w http.ResponseWriter, r *http.Request) {
 
 // handleSubscribeRSS 新番订阅：保存 RSS 订阅源、番剧档案与追番规则，并触发一次即时刷新。
 func (s *Server) handleSubscribeRSS(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	var body subscribeRequest
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid subscribe payload", "订阅参数格式错误")
@@ -312,16 +248,7 @@ func (s *Server) handleSubscribeRSS(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "Failed to query RSS", "查询 RSS 失败")
 			return
 		}
-		var source, scope string
-		if feed, err := s.rssClient.Fetch(r.Context(), link); err == nil {
-			source = string(feed.Source)
-			scope = string(feed.Scope)
-		} else {
-			slog.Warn("[api] 订阅 RSS 时自动识别站点与类型失败", "url", link, "error", err)
-		}
-		if scope == "" && !body.RSS.Aggregate {
-			scope = model.ScopeBangumiSubgroup
-		}
+		source, scope, _ := s.detectRSSMeta(r.Context(), link, body.RSS.Aggregate)
 		rssFeed = &model.RSSFeed{
 			Name:          rssName,
 			URL:           link,
@@ -376,18 +303,19 @@ func matchesAnimeTitle(torrentName string, a *model.Anime) bool {
 			return true
 		}
 	}
-	if eff := a.EffectiveTitle(); eff != "" && strings.Contains(torrentName, eff) {
-		return true
+	if eff := a.EffectiveTitle(); eff != "" {
+		if strings.Contains(torrentName, eff) {
+			return true
+		}
+		if a.Title != "" && a.Title != eff && strings.Contains(torrentName, a.Title) {
+			return true
+		}
 	}
-	return a.Title != "" && strings.Contains(torrentName, a.Title)
+	return false
 }
 
 // handleGetAllTorrents 返回指定番剧关联的所有种子（合并数据库记录与关联 RSS 中尚未入库的匹配种子）。
 func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	animeID, err := parseBangumiIDQuery(r)
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
@@ -414,18 +342,13 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 	res := make([]rssTorrentDTO, 0, len(existing))
 	for _, t := range existing {
 		seen[t.Link] = struct{}{}
-		res = append(res, rssTorrentDTO{
-			TorrentID:  t.ID,
-			Name:       t.Name,
-			URL:        t.Link,
-			Homepage:   t.Homepage,
-			Subgroup:   t.Subgroup,
-			Episode:    t.Episode,
-			Downloaded: t.IsDownloaded(),
-			Renamed:    t.IsRenamed(),
-			Status:     t.Status,
-			ErrorMsg:   t.ErrorMsg,
-		})
+		dto := rssTorrentDTO{
+			Name:     t.Name,
+			URL:      t.Link,
+			Homepage: t.Homepage,
+		}
+		applyTorrentToDTO(&dto, t)
+		res = append(res, dto)
 	}
 
 	// 收集该番剧所有订阅规则关联的去重 RSS 链接，补充尚未入库（如因过滤被跳过）的同番种子以供用户手动点击下载
@@ -467,15 +390,7 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 				URL:      it.TorrentURL,
 				Homepage: mikanHomepage(it),
 			}
-			if dbTorrent := dbByLink[it.TorrentURL]; dbTorrent != nil {
-				dto.TorrentID = dbTorrent.ID
-				dto.Subgroup = dbTorrent.Subgroup
-				dto.Episode = dbTorrent.Episode
-				dto.Downloaded = dbTorrent.IsDownloaded()
-				dto.Renamed = dbTorrent.IsRenamed()
-				dto.Status = dbTorrent.Status
-				dto.ErrorMsg = dbTorrent.ErrorMsg
-			}
+			applyTorrentToDTO(&dto, dbByLink[it.TorrentURL])
 			res = append(res, dto)
 		}
 	}
@@ -489,20 +404,28 @@ func (s *Server) handleGetAllTorrents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// resolveTorrentRef 支持按自增整数主键 (?id=123) 或链接 (?url=...) 定位种子记录。
+// resolveTorrentRef 支持按自增整数主键 (?id=123) 或链接 (?url=...) 定位种子记录：
+//   - 参数均缺失时返回 errMissingTorrentRef；
+//   - 按 ?url= 查询但尚未入库时返回 (nil, link, ErrNotFound)，便于禁用接口创建占位记录。
 func (s *Server) resolveTorrentRef(ctx context.Context, r *http.Request) (*model.Torrent, string, error) {
 	if rawID := strings.TrimSpace(r.URL.Query().Get("id")); rawID != "" {
-		if id, err := strconv.ParseUint(rawID, 10, 64); err == nil && id > 0 && s.db != nil {
-			t, err := s.db.Torrent.GetByID(ctx, uint(id))
-			if err != nil {
-				return nil, "", err
-			}
-			return t, t.Link, nil
+		id, err := strconv.ParseUint(rawID, 10, 64)
+		if err != nil || id == 0 {
+			return nil, "", errMissingTorrentRef
 		}
+		if s.db == nil {
+			return nil, "", apperrors.New(apperrors.ErrNotFound, "database not available")
+		}
+		t, err := s.db.Torrent.GetByID(ctx, uint(id))
+		if err != nil {
+			return nil, "", err
+		}
+		return t, t.Link, nil
 	}
+
 	link := strings.TrimSpace(r.URL.Query().Get("url"))
 	if link == "" {
-		return nil, "", nil
+		return nil, "", errMissingTorrentRef
 	}
 	if s.db == nil {
 		return nil, link, nil
@@ -516,10 +439,6 @@ func (s *Server) resolveTorrentRef(ctx context.Context, r *http.Request) (*model
 
 // handleDownloadTorrent 手动将指定种子提交给流水线执行下载。
 func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil || s.program == nil {
-		writeError(w, http.StatusInternalServerError, "Service not available", "后台服务未初始化")
-		return
-	}
 	animeID, err := parseBangumiIDQuery(r)
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
@@ -558,34 +477,8 @@ func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
 		matchedSub = primarySubscription(a.Subscriptions)
 	}
 
-	offset := 0
-	var subID *uint
-	if matchedSub != nil {
-		offset = matchedSub.Offset
-		subID = model.UintPtr(matchedSub.ID)
-	}
-	stdEp := 0
-	if meta.Episode > 0 {
-		stdEp = max(meta.Episode+offset, 0)
-	}
-
-	torrent := &model.Torrent{
-		Link:           link,
-		Name:           body.Name,
-		Homepage:       body.Homepage,
-		Subgroup:       meta.Group,
-		Resolution:     meta.Resolution,
-		RawEpisode:     meta.Episode,
-		Episode:        stdEp,
-		IsSpecial:      meta.Point5,
-		Version:        meta.EffectiveVersion(),
-		AnimeID:        model.UintPtr(a.ID),
-		SubscriptionID: subID,
-		Anime:          a,
-		Subscription:   matchedSub,
-		Status:         model.TorrentPending,
-	}
-	if err := s.program.SubmitDownload(r.Context(), torrent, a); err != nil {
+	torrent := parser.BuildTorrent(link, body.Name, body.Homepage, meta, a, matchedSub, nil)
+	if err := s.program.SubmitDownload(r.Context(), torrent); err != nil {
 		slog.Error("[api] 提交手动下载任务失败", "link", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to submit download", "提交下载任务失败")
 		return
@@ -595,17 +488,13 @@ func (s *Server) handleDownloadTorrent(w http.ResponseWriter, r *http.Request) {
 
 // handleRetryTorrent 按失败阶段精准重试指定种子（支持 ?id=<torrent_id> 或 ?url=<link>）。
 func (s *Server) handleRetryTorrent(w http.ResponseWriter, r *http.Request) {
-	if s.program == nil {
-		writeError(w, http.StatusInternalServerError, "Service not available", "后台服务未初始化")
+	_, link, err := s.resolveTorrentRef(r.Context(), r)
+	if errors.Is(err, errMissingTorrentRef) {
+		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
 		return
 	}
-	_, link, err := s.resolveTorrentRef(r.Context(), r)
 	if err != nil && link == "" {
 		writeError(w, http.StatusNotAcceptable, "Torrent not found", "找不到该种子记录")
-		return
-	}
-	if link == "" {
-		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
 		return
 	}
 	if err := s.program.RetryTorrent(r.Context(), link); err != nil {
@@ -618,30 +507,25 @@ func (s *Server) handleRetryTorrent(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteTorrent 取消在途任务并删除种子记录（如已推送至下载器则一并从下载器删除）。
 func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	existing, link, err := s.resolveTorrentRef(r.Context(), r)
-	if link == "" && existing == nil && err == nil {
-		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
-		return
-	}
 	if err != nil {
-		if errors.Is(err, apperrors.ErrNotFound) {
+		switch {
+		case errors.Is(err, errMissingTorrentRef):
+			writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
+		case errors.Is(err, apperrors.ErrNotFound):
 			writeError(w, http.StatusNotAcceptable, "Torrent not found", "找不到该种子记录")
-			return
+		default:
+			writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
 		}
-		writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
 		return
 	}
 
 	if s.program != nil {
 		s.program.CancelTorrent(r.Context(), link)
-	}
-	if existing.DownloadUID != "" && s.program != nil {
-		if err := s.program.DeleteDownloads(r.Context(), []string{existing.DownloadUID}); err != nil {
-			slog.Warn("[api] 从下载器删除种子失败，仍继续删除数据库记录", "duid", existing.DownloadUID, "error", err)
+		if existing.DownloadUID != "" {
+			if err := s.program.DeleteDownloads(r.Context(), []string{existing.DownloadUID}); err != nil {
+				slog.Warn("[api] 从下载器删除种子失败，仍继续删除数据库记录", "duid", existing.DownloadUID, "error", err)
+			}
 		}
 	}
 	if err := s.db.Torrent.DeleteByURL(r.Context(), link); err != nil {
@@ -654,46 +538,33 @@ func (s *Server) handleDeleteTorrent(w http.ResponseWriter, r *http.Request) {
 
 // handleDisableTorrent 取消在途任务并将指定种子标记为 disabled，跳过后续自动下载。
 func (s *Server) handleDisableTorrent(w http.ResponseWriter, r *http.Request) {
-	if s.db == nil {
-		writeError(w, http.StatusInternalServerError, "Database not available", "数据库未初始化")
-		return
-	}
 	animeID, err := parseBangumiIDQuery(r)
 	if err != nil {
 		writeError(w, http.StatusNotAcceptable, "Invalid bangumi ID", "无效的番剧 ID")
 		return
 	}
-	t, link, err := s.resolveTorrentRef(r.Context(), r)
-	name := r.URL.Query().Get("name")
-	if link == "" && t == nil {
+	_, link, err := s.resolveTorrentRef(r.Context(), r)
+	if errors.Is(err, errMissingTorrentRef) {
 		writeError(w, http.StatusNotAcceptable, "Torrent URL is required", "种子链接不能为空")
+		return
+	}
+	if err != nil && !errors.Is(err, apperrors.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
+		return
+	}
+	if link == "" {
+		writeError(w, http.StatusNotAcceptable, "Torrent not found", "找不到该种子记录")
 		return
 	}
 
 	if s.program != nil {
 		s.program.CancelTorrent(r.Context(), link)
 	}
-
-	if err != nil {
-		if !errors.Is(err, apperrors.ErrNotFound) {
-			writeError(w, http.StatusInternalServerError, "Failed to query torrent", "查询种子失败")
-			return
-		}
-		t = &model.Torrent{
-			Link:    link,
-			Name:    name,
-			AnimeID: model.UintPtr(animeID),
-		}
-	}
-	if t.Name == "" {
-		t.Name = name
-	}
-	t.AnimeID = model.UintPtr(animeID)
-	t.Status = model.TorrentDisabled
-	t.FailedStage = ""
-	t.ErrorMsg = ""
-
-	if err := s.db.Torrent.Update(r.Context(), t); err != nil {
+	if err := s.db.Torrent.UpsertDisabled(r.Context(), &model.Torrent{
+		Link:    link,
+		Name:    r.URL.Query().Get("name"),
+		AnimeID: model.UintPtr(animeID),
+	}); err != nil {
 		slog.Error("[api] 禁用种子失败", "link", link, "error", err)
 		writeError(w, http.StatusNotAcceptable, "Failed to disable torrent", "禁用种子失败")
 		return

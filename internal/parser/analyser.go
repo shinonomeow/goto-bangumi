@@ -12,28 +12,46 @@ import (
 
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/rss"
 )
 
 // AnalyseInput 描述种子元数据多源聚合解析的输入信息（兼容通用种子、Mikan 详情页与 AniBT 扩展标签）。
 type AnalyseInput struct {
-	Name       string // 种子或条目标题
-	Homepage   string // Mikan 单集详情页地址（可选）
-	BgmID      string // 站点扩展直接给出的 Bangumi.tv Subject ID（如 AniBT bgmId，可选）
-	AnimeTitle string // 站点扩展直接给出的番剧中文标题（如 AniBT animeTitle，可选）
-	Subgroup   string // 站点扩展直接给出的字幕组名称（可选）
+	Name       string    // 种子或条目标题
+	Homepage   string    // Mikan 单集详情页地址（可选）
+	BgmID      string    // 站点扩展直接给出的 Bangumi.tv Subject ID（如 AniBT bgmId，可选）
+	AnimeTitle string    // 站点扩展直接给出的番剧中文标题（如 AniBT animeTitle，可选）
+	Subgroup   string    // 站点扩展直接给出的字幕组名称（可选）
+	Meta       TitleMeta // 已解析的本地标题元数据（零值时由 Analyse 自动调用 ParseTitle 解析）
+}
+
+// AnalyseInputFromRSS 从单条 RSS 条目构造多源解析输入（自动提取 Mikan Homepage 与 AniBT 扩展标签）。
+func AnalyseInputFromRSS(item rss.Item) AnalyseInput {
+	in := AnalyseInput{
+		Name: item.Title,
+	}
+	if item.Mikan != nil {
+		in.Homepage = item.Mikan.Homepage
+	}
+	if item.AniBT != nil {
+		in.BgmID = item.AniBT.BgmID
+		in.AnimeTitle = item.AniBT.AnimeTitle
+		in.Subgroup = item.AniBT.GroupName
+	}
+	return in
 }
 
 // AnalyseResult 汇总单颗种子的本地标题解析与合成后的番剧季档案（附带外部源快照与默认过滤规则）。
 type AnalyseResult struct {
-	Meta          *TitleMeta
+	Meta          TitleMeta
 	Anime         *model.Anime
 	IncludeFilter string
 	ExcludeFilter string
 }
 
-// animeSources 聚合各数据源的原始解析结果，各自独立可为 nil，最后统一按权威规则归并。
+// animeSources 聚合各数据源的原始解析结果，最后统一按权威规则归并。
 type animeSources struct {
-	meta  *TitleMeta // 本地种子标题解析（必有，用于集数信息与最终兜底）
+	meta  TitleMeta  // 本地种子标题解析（用于集数信息与最终兜底）
 	mikan *MikanInfo // Mikan 解析结果（种子与链接一一对应，更准，但新番早期可能尚未收录）
 	bgmtv *bgmStub   // 站点自带的 Bangumi.tv 原始标识与标题（如 AniBT XML）
 	tmdb  *TMDBInfo  // TMDB 解析结果（季度/年份/总集数更规范且早期通常已建档）
@@ -85,7 +103,7 @@ func (p *Parser) fetchTMDB(ctx context.Context, title, torrentName string) (*TMD
 // toAnimeResult 按各数据源的权威优先级归并生成最终 Anime 档案及关联的 AnimeSource 快照：
 //   - Title / PosterURL：Mikan（链接精确对应） > BgmTV > TMDB > 本地解析
 //   - Season / Year：始终以 TMDB 为准，缺失时依次回退 Mikan > 本地解析 > 默认 1
-func (s animeSources) toAnimeResult(syncedAt time.Time, includeFilter, excludeFilter string) *AnalyseResult {
+func (s animeSources) toAnimeResult(syncedAt time.Time, includeFilter, excludeFilter string) AnalyseResult {
 	var sources []model.AnimeSource
 	if s.mikan != nil && s.mikan.ID > 0 {
 		sources = append(sources, s.mikan.ToAnimeSource(syncedAt))
@@ -102,17 +120,12 @@ func (s animeSources) toAnimeResult(syncedAt time.Time, includeFilter, excludeFi
 		sources = append(sources, s.tmdb.ToAnimeSource(syncedAt))
 	}
 
-	meta := s.meta
-	if meta == nil {
-		meta = &TitleMeta{Season: 1, Version: 1}
-	}
-
 	anime := model.NewAnime()
-	anime.ApplySources(sources, meta.Title, meta.Season, meta.Year)
+	anime.ApplySources(sources, s.meta.Title, s.meta.Season, s.meta.Year)
 	anime.Sources = sources
 
-	return &AnalyseResult{
-		Meta:          meta,
+	return AnalyseResult{
+		Meta:          s.meta,
 		Anime:         anime,
 		IncludeFilter: includeFilter,
 		ExcludeFilter: excludeFilter,
@@ -169,13 +182,12 @@ func abortAnalyse(err error) bool {
 
 // Analyse 对输入种子执行本地标题解析与多外部数据源（Mikan / BgmTV / TMDB）聚合解析；
 // 只会返回 abortAnalyse 判定为需要中止的错误，外部数据源未收录或页面解析失败时在各自阶段降级，最终至少以本地解析结果兜底。
-func (p *Parser) Analyse(ctx context.Context, in AnalyseInput) (*AnalyseResult, error) {
-	meta := ParseTitle(in.Name)
-	if in.Subgroup != "" && meta.Group == "" {
-		meta.Group = strings.TrimSpace(in.Subgroup)
-	}
-	if in.AnimeTitle != "" && meta.Title == "" {
-		meta.Title = strings.TrimSpace(in.AnimeTitle)
+func (p *Parser) Analyse(ctx context.Context, in AnalyseInput) (AnalyseResult, error) {
+	meta := in.Meta
+	if meta == (TitleMeta{}) {
+		meta = ParseTitle(in.Name)
+		meta.Group = cmp.Or(strings.TrimSpace(in.Subgroup), meta.Group)
+		meta.Title = cmp.Or(strings.TrimSpace(in.AnimeTitle), meta.Title)
 	}
 
 	src := animeSources{
@@ -191,7 +203,7 @@ func (p *Parser) Analyse(ctx context.Context, in AnalyseInput) (*AnalyseResult, 
 	// 1. 先查 Mikan：种子与链接一一对应，更准确；新番早期未收录时降级为 nil
 	mikan, err := p.fetchMikan(ctx, in.Homepage, in.Name)
 	if err != nil {
-		return nil, err
+		return AnalyseResult{}, err
 	}
 	src.mikan = mikan
 
@@ -203,7 +215,7 @@ func (p *Parser) Analyse(ctx context.Context, in AnalyseInput) (*AnalyseResult, 
 	queryTitle := cmp.Or(mikanTitle, strings.TrimSpace(in.AnimeTitle), src.meta.Title)
 	tmdb, err := p.fetchTMDB(ctx, queryTitle, in.Name)
 	if err != nil {
-		return nil, err
+		return AnalyseResult{}, err
 	}
 	src.tmdb = tmdb
 

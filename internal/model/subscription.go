@@ -37,13 +37,11 @@ func (Subscription) TableName() string {
 
 // EffectiveSavePath 返回生效的下载保存相对路径（优先取规则自定义路径，为空时按 Anime 默认规则生成）。
 func (s *Subscription) EffectiveSavePath(anime *Anime) string {
-	if s != nil {
-		if custom := strings.TrimSpace(s.SavePath); custom != "" {
-			return custom
-		}
-		if anime == nil {
-			anime = s.Anime
-		}
+	if custom := strings.TrimSpace(s.SavePath); custom != "" {
+		return custom
+	}
+	if anime == nil {
+		anime = s.Anime
 	}
 	if anime != nil {
 		return anime.SavePath()

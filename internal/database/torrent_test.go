@@ -183,6 +183,35 @@ func TestAddTorrent(t *testing.T) {
 		}
 	})
 
+	t.Run("UpsertDisabled", func(t *testing.T) {
+		// 1. 不存在的 link 应插入 disabled 占位记录
+		placeholderLink := "https://mikanani.me/Download/new/disabled_placeholder.torrent"
+		if err := db.Torrent.UpsertDisabled(ctx, &model.Torrent{
+			Link: placeholderLink,
+			Name: "placeholder ep",
+		}); err != nil {
+			t.Fatalf("UpsertDisabled placeholder failed: %v", err)
+		}
+		got, err := db.Torrent.GetByURL(ctx, placeholderLink)
+		if err != nil || got.Status != model.TorrentDisabled || got.Name != "placeholder ep" {
+			t.Fatalf("after UpsertDisabled placeholder got=%+v err=%v", got, err)
+		}
+
+		// 2. 已存在的 link 应切换为 disabled、清空失败信息且保留原有非空名称
+		_, _ = db.Torrent.MarkFailed(ctx, torrents[0].Link, model.TorrentPending, model.StageAdding, "boom")
+		if err := db.Torrent.UpsertDisabled(ctx, &model.Torrent{
+			Link: torrents[0].Link,
+			Name: "should not overwrite existing name",
+		}); err != nil {
+			t.Fatalf("UpsertDisabled existing failed: %v", err)
+		}
+		got, err = db.Torrent.GetByURL(ctx, torrents[0].Link)
+		if err != nil || got.Status != model.TorrentDisabled || got.FailedStage != "" || got.ErrorMsg != "" || got.Name != torrents[0].Name {
+			t.Fatalf("after UpsertDisabled existing got=%+v err=%v", got, err)
+		}
+		_ = db.Torrent.DeleteByURL(ctx, placeholderLink)
+	})
+
 	t.Run("DeleteMethods", func(t *testing.T) {
 		if err := db.Torrent.Delete(ctx, torrents[4].Link); err != nil {
 			t.Fatalf("Delete failed: %v", err)

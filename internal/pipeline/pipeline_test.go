@@ -179,7 +179,7 @@ func TestPipeline_EndToEndDebouncedBatchAndRename(t *testing.T) {
 	opts.BatchDebounce = 40 * time.Millisecond
 	p := New(db, dl, nil, opts)
 	var renamed atomic.Int32
-	p.renameFn = func(_ context.Context, _ *model.Torrent, _ *model.Anime) error {
+	p.renameFn = func(_ context.Context, _ *model.Torrent) error {
 		renamed.Add(1)
 		return nil
 	}
@@ -231,12 +231,12 @@ func TestPipeline_RenameDisabledCompletesAndNotifies(t *testing.T) {
 	p := New(db, dl, nil, fastOptions(false))
 	var renameCalled atomic.Bool
 	var notified atomic.Bool
-	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error {
+	p.renameFn = func(context.Context, *model.Torrent) error {
 		renameCalled.Store(true)
 		return nil
 	}
-	p.notifyFn = func(_ context.Context, tr *model.Torrent, bg *model.Anime) {
-		if tr.Link == link && bg != nil && bg.EffectiveTitle() == "弹珠汽水瓶里的千岁同学" {
+	p.notifyFn = func(_ context.Context, tr *model.Torrent) {
+		if tr.Link == link && tr.Anime != nil && tr.Anime.EffectiveTitle() == "弹珠汽水瓶里的千岁同学" {
 			notified.Store(true)
 		}
 	}
@@ -286,7 +286,7 @@ func TestPipeline_SlotLimitAndTimeoutYield(t *testing.T) {
 	opts.MaxDownload = 1
 	opts.SlotTimeout = 60 * time.Millisecond
 	p := New(db, dl, nil, opts)
-	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error { return nil }
+	p.renameFn = func(context.Context, *model.Torrent) error { return nil }
 	startPipeline(t, p)
 
 	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link1, Name: "ep01", AnimeID: model.UintPtr(b.ID), Anime: b})
@@ -365,7 +365,7 @@ func TestPipeline_RecoverResumesAllIncompleteStagesAndRespectsSlots(t *testing.T
 	opts.SlotTimeout = time.Hour // 不自动让位，严格检验恢复的 downloading 占住槽位
 	p := New(db, dl, nil, opts)
 	var renamedLinks sync.Map
-	p.renameFn = func(_ context.Context, tr *model.Torrent, _ *model.Anime) error {
+	p.renameFn = func(_ context.Context, tr *model.Torrent) error {
 		renamedLinks.Store(tr.Link, true)
 		return nil
 	}
@@ -422,7 +422,7 @@ func TestPipeline_AddAndRenameRetriesAndPreciseRetryFromFailedStage(t *testing.T
 	p := New(db, dl, nil, fastOptions(true))
 	var failRename atomic.Bool
 	failRename.Store(true)
-	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error {
+	p.renameFn = func(context.Context, *model.Torrent) error {
 		if failRename.Load() {
 			return errors.New("episode parse failed") // 非暂时性错误，直接失败不重试
 		}
@@ -485,7 +485,7 @@ func TestPipeline_WatcherListTransientBackoffDoesNotKillTorrents(t *testing.T) {
 	dl.Downloader = stub
 
 	p := New(db, dl, nil, fastOptions(true))
-	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error { return nil }
+	p.renameFn = func(context.Context, *model.Torrent) error { return nil }
 	startPipeline(t, p)
 
 	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link, Name: "ep01", AnimeID: model.UintPtr(b.ID), Anime: b})
@@ -533,7 +533,7 @@ func TestPipeline_WatcherHybridHashMissingTimeoutAndError(t *testing.T) {
 	dl.Downloader = stub
 
 	p := New(db, dl, nil, fastOptions(true))
-	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error { return nil }
+	p.renameFn = func(context.Context, *model.Torrent) error { return nil }
 	startPipeline(t, p)
 
 	waitUntil(t, 2*time.Second, func() bool {
@@ -625,7 +625,7 @@ func TestPipeline_DisableAndDeleteCancelInFlightAndFreeSlot(t *testing.T) {
 	opts := fastOptions(true)
 	opts.MaxDownload = 1
 	p := New(db, dl, nil, opts)
-	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error { return nil }
+	p.renameFn = func(context.Context, *model.Torrent) error { return nil }
 	startPipeline(t, p)
 
 	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: linkBlocked, Name: "blocked", AnimeID: model.UintPtr(b.ID), Anime: b})

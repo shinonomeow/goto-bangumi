@@ -61,22 +61,26 @@ func (r *Renamer) getAnime(ctx context.Context, torrent *model.Torrent) (*model.
 }
 
 // GenPath 生成新的文件路径,形如 败犬女主太多了 (2024) S01E02 - ANi.mp4
-func GenPath(torrentName string, anime *model.Anime, offset int) (*parser.TitleMeta, string) {
+func GenPath(torrentName string, anime *model.Anime, offset int) (parser.TitleMeta, string) {
 	metaInfo := parser.ParseTitle(torrentName)
 	newPath, _ := genPathWithMeta(torrentName, metaInfo, anime, offset)
 	if newPath == "" {
-		return nil, ""
+		return parser.TitleMeta{}, ""
 	}
 	return metaInfo, newPath
 }
 
 // genPathWithMeta 根据已解析的元数据与规则偏移量生成重命名后的目标文件名及应用偏移后的标准集数
-func genPathWithMeta(torrentName string, metaInfo *parser.TitleMeta, anime *model.Anime, offset int) (string, int) {
-	if metaInfo == nil || !metaInfo.HasEpisode() {
+func genPathWithMeta(torrentName string, metaInfo parser.TitleMeta, anime *model.Anime, offset int) (string, int) {
+	if !metaInfo.HasEpisode() {
 		slog.Error("[rename] Failed to parse episode from torrent name", "torrentName", torrentName)
 		return "", 0
 	}
 	episode := metaInfo.Episode + offset
+	if episode <= 0 {
+		slog.Error("[rename] Invalid episode after applying offset", "torrentName", torrentName, "rawEpisode", metaInfo.Episode, "offset", offset)
+		return "", 0
+	}
 
 	// 获取文件扩展名
 	ext := filepath.Ext(torrentName)

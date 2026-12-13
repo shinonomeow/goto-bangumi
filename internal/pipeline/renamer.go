@@ -80,7 +80,7 @@ func (p *Pipeline) execRename(ctx context.Context, torrent *model.Torrent, entry
 		if p.renameFn == nil {
 			return nil
 		}
-		return p.renameFn(callCtx, torrent, torrent.Anime)
+		return p.renameFn(callCtx, torrent)
 	})
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		slog.Debug("[pipeline] 重命名任务已取消", "torrent", torrent.Name)

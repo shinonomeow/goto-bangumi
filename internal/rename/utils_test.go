@@ -7,6 +7,7 @@ import (
 	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/download"
 	"goto-bangumi/internal/model"
+	"goto-bangumi/internal/parser"
 )
 
 func TestGenPath(t *testing.T) {
@@ -161,7 +162,7 @@ func TestGenPath(t *testing.T) {
 				t.Errorf("GenPath() path = %q, want %q", gotPath, tt.wantPath)
 			}
 
-			if meta != nil && meta.Episode != tt.wantEpisode {
+			if meta.Episode != tt.wantEpisode {
 				t.Errorf("GenPath() episode = %d, want %d", meta.Episode, tt.wantEpisode)
 			}
 		})
@@ -187,8 +188,8 @@ func TestGenPath_ParseFailed(t *testing.T) {
 		t.Errorf("GenPath() with invalid torrent name should return empty path, got %q", gotPath)
 	}
 
-	if meta != nil {
-		t.Logf("meta.Episode = %d, meta.Collection = %v (expected nil for collection)", meta.Episode, meta.Collection)
+	if meta != (parser.TitleMeta{}) {
+		t.Errorf("GenPath() with invalid torrent name should return zero meta, got %+v", meta)
 	}
 }
 
@@ -211,8 +212,14 @@ func TestGenPath_NegativeOffset(t *testing.T) {
 		t.Errorf("GenPath() path = %q, want %q", gotPath, wantPath)
 	}
 
-	if meta != nil && meta.Episode != 14 {
+	if meta.Episode != 14 {
 		t.Errorf("GenPath() raw episode = %d, want 14", meta.Episode)
+	}
+
+	// 偏移后集数小于等于 0 时应拒绝生成非法文件名（如 S02E00 / S02E-1）
+	invalidMeta, invalidPath := GenPath(torrentName, anime, -14)
+	if invalidPath != "" || invalidMeta != (parser.TitleMeta{}) {
+		t.Errorf("GenPath() with non-positive shifted episode = (%+v, %q), want zero result", invalidMeta, invalidPath)
 	}
 }
 

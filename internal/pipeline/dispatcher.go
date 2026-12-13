@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"time"
 
-	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 )
 
@@ -148,22 +147,7 @@ func (p *Pipeline) execAdd(ctx context.Context, torrent *model.Torrent, entry *i
 		p.wakeDispatch()
 	}()
 
-	anime := torrent.Anime
-	if anime == nil && torrent.AnimeID != nil {
-		loaded, err := p.db.Anime.GetByID(ctx, *torrent.AnimeID)
-		if err == nil {
-			anime = loaded
-			torrent.Anime = loaded
-		} else if !errors.Is(err, apperrors.ErrNotFound) && ctx.Err() == nil {
-			slog.Warn("[pipeline] 补查种子关联番剧失败", "torrent", torrent.Name, "anime_id", *torrent.AnimeID, "error", err)
-		}
-	}
-	if torrent.Subscription == nil && torrent.SubscriptionID != nil {
-		if loadedSub, err := p.db.Subscription.GetByID(ctx, *torrent.SubscriptionID); err == nil {
-			torrent.Subscription = loadedSub
-		}
-	}
-	if anime == nil {
+	if torrent.Anime == nil {
 		errMsg := fmt.Sprintf("missing anime metadata for torrent %s", torrent.Name)
 		slog.Error("[pipeline] 推送下载失败：缺少关联番剧信息", "torrent", torrent.Name, "link", torrent.Link)
 		if _, err := p.db.Torrent.MarkFailed(ctx, torrent.Link, model.TorrentPending, model.StageAdding, errMsg); err != nil && ctx.Err() == nil {

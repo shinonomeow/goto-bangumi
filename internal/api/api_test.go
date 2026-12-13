@@ -21,6 +21,7 @@ import (
 	"goto-bangumi/internal/database"
 	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
+	"goto-bangumi/internal/parser"
 	"goto-bangumi/internal/poster"
 	"goto-bangumi/internal/rss"
 )
@@ -100,7 +101,7 @@ func (f *fakeProgram) RefreshAllRSS(_ context.Context) error {
 	return f.refreshAllErr
 }
 
-func (f *fakeProgram) RefreshRSS(_ context.Context, item *model.RSSItem) error {
+func (f *fakeProgram) RefreshRSS(_ context.Context, item *model.RSSFeed) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refreshedIDs = append(f.refreshedIDs, item.ID)
@@ -117,7 +118,7 @@ func (f *fakeProgram) DeleteDownloads(_ context.Context, hashes []string) error 
 	return nil
 }
 
-func (f *fakeProgram) SubmitDownload(ctx context.Context, torrent *model.Torrent, _ *model.Bangumi) error {
+func (f *fakeProgram) SubmitDownload(ctx context.Context, torrent *model.Torrent, _ *model.Anime) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.submitDownloadErr != nil {
@@ -146,7 +147,7 @@ func (f *fakeProgram) CancelTorrent(_ context.Context, link string) {
 	f.canceledLinks = append(f.canceledLinks, link)
 }
 
-func (f *fakeProgram) CancelBangumiTorrents(_ context.Context, ids []uint) {
+func (f *fakeProgram) CancelAnimeTorrents(_ context.Context, ids []uint) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.canceledBangumiIDs = append(f.canceledBangumiIDs, ids...)
@@ -728,8 +729,8 @@ func TestAddRSS_AutoDetectSourceAndScope(t *testing.T) {
 		if got.Scope != string(tc.wantScope) {
 			t.Errorf("%s: Scope = %q, want %q", tc.name, got.Scope, tc.wantScope)
 		}
-		if got.Aggregate != tc.wantAggregate {
-			t.Errorf("%s: Aggregate = %v, want %v", tc.name, got.Aggregate, tc.wantAggregate)
+		if got.IsAggregate() != tc.wantAggregate {
+			t.Errorf("%s: IsAggregate() = %v, want %v", tc.name, got.IsAggregate(), tc.wantAggregate)
 		}
 	}
 
@@ -755,7 +756,7 @@ func TestAddRSS_AutoDetectSourceAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID updated error = %v", err)
 	}
-	if updated.Source != string(rss.SourceAniBT) || updated.Scope != string(rss.ScopeMulti) || !updated.Aggregate {
+	if updated.Source != string(rss.SourceAniBT) || updated.Scope != string(rss.ScopeMulti) || !updated.IsAggregate() {
 		t.Fatalf("updated rss meta = %+v, want anibt/multi/aggregate=true", updated)
 	}
 }
@@ -789,32 +790,55 @@ func TestBangumiAndPosterEndpoints(t *testing.T) {
 	env := newAPITestEnv(t, WithPosterStore(pStore))
 	_, cookie := env.login("adminadmin")
 
-	b := &model.Bangumi{
-		OfficialTitle: "败犬女主太多了",
+	rssFeed := &model.RSSFeed{
+		Name:    "败犬源",
+		URL:     "https://mikanani.me/RSS/1",
+		Enabled: true,
+	}
+	if err := env.db.RSS.Create(context.Background(), rssFeed); err != nil {
+		t.Fatalf("RSS.Create error: %v", err)
+	}
+	b := &model.Anime{
+		Title:         "败犬女主太多了",
 		Year:          "2024",
 		Season:        1,
-		RSSLink:       "https://mikanani.me/RSS/1",
-		PosterLink:    posterURL,
-		IncludeFilter: "1080p",
-		ExcludeFilter: "720p",
-		EpisodeMetadata: []model.EpisodeMetadata{
+		PosterURL:     posterURL,
+		TotalEpisodes: 12,
+		Enabled:       true,
+		TitleMappings: []model.TitleMapping{
 			{
-				Title:      "败犬女主太多了",
-				Group:      "ANi",
-				Resolution: "1080p",
-				Sub:        "CHS",
-				Source:     "WEB-DL",
+				NormTitle: "败犬女主太多了",
+				RawTitle:  "败犬女主太多了",
+				Season:    1,
+				Subgroup:  "ANi",
+			},
+		},
+		Subscriptions: []model.Subscription{
+			{
+				RSSID:         model.UintPtr(rssFeed.ID),
+				Subgroup:      "ANi",
+				IncludeFilter: "1080p",
+				ExcludeFilter: "720p",
+				Resolution:    "1080p",
+				Subtitle:      "CHS",
+				SourceTag:     "WEB-DL",
+				Enabled:       true,
 			},
 		},
 	}
-	if err := env.db.Bangumi.Create(b); err != nil {
-		t.Fatalf("Bangumi.Create error: %v", err)
+	if err := env.db.Anime.Create(context.Background(), b); err != nil {
+		t.Fatalf("Anime.Create error: %v", err)
 	}
+	_ = env.db.Episode.MarkDownloaded(context.Background(), model.Episode{
+		AnimeID:    b.ID,
+		Number:     1,
+		Downloaded: true,
+	})
 	// 关联一个种子，测试 file=true 删除
 	_ = env.db.Torrent.Create(context.Background(), &model.Torrent{
 		Link:        "https://mikanani.me/Download/b1.torrent",
 		DownloadUID: "hash-abc-123",
-		BangumiID:   b.ID,
+		AnimeID:     model.UintPtr(b.ID),
 	})
 
 	// 1. Get all
@@ -829,6 +853,9 @@ func TestBangumiAndPosterEndpoints(t *testing.T) {
 	if len(all) != 1 || all[0].GroupName != "ANi" || all[0].PosterLink != "posters/1" || all[0].Deleted {
 		t.Fatalf("unexpected bangumi dto: %+v", all)
 	}
+	if all[0].TotalEpisodes != 12 || all[0].DownloadedEpisodes != 1 {
+		t.Fatalf("expected progress 1/12, got %d/%d", all[0].DownloadedEpisodes, all[0].TotalEpisodes)
+	}
 
 	// 2. Get poster via /api/v1/bangumi/posters/1
 	rec = env.doJSON(http.MethodGet, "/api/v1/bangumi/posters/1", cookie, nil)
@@ -839,7 +866,7 @@ func TestBangumiAndPosterEndpoints(t *testing.T) {
 		t.Fatalf("poster bytes mismatch")
 	}
 
-	// 3. Update bangumi（回传 posters/1 不应覆盖真实远程 URL）
+	// 3. Update bangumi（用户手改标题落入 CustomTitle，回传 posters/1 不覆盖真实远程 URL，Offset 写入 Subscription）
 	updated := all[0]
 	updated.OfficialTitle = "败犬女主太多了！"
 	updated.Offset = 2
@@ -847,12 +874,15 @@ func TestBangumiAndPosterEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PATCH /bangumi/update/1 = %d, body=%s", rec.Code, rec.Body.String())
 	}
-	stored, err := env.db.Bangumi.GetByIDUnscoped(context.Background(), b.ID)
+	stored, err := env.db.Anime.GetByID(context.Background(), b.ID)
 	if err != nil {
-		t.Fatalf("Bangumi.GetByIDUnscoped error: %v", err)
+		t.Fatalf("Anime.GetByID error: %v", err)
 	}
-	if stored.OfficialTitle != "败犬女主太多了！" || stored.Offset != 2 || stored.PosterLink != posterURL {
-		t.Fatalf("unexpected stored bangumi after update: %+v", stored)
+	if stored.CustomTitle != "败犬女主太多了！" || stored.Title != "败犬女主太多了" || stored.PosterURL != posterURL {
+		t.Fatalf("unexpected stored anime after update: %+v", stored)
+	}
+	if len(stored.Subscriptions) != 1 || stored.Subscriptions[0].Offset != 2 {
+		t.Fatalf("unexpected stored subscription after update: %+v", stored.Subscriptions)
 	}
 
 	// 4. Refresh posters
@@ -886,19 +916,19 @@ func TestBangumiAndPosterEndpoints(t *testing.T) {
 	if len(env.prog.deletedHashes) != 1 || env.prog.deletedHashes[0] != "hash-abc-123" {
 		t.Fatalf("deletedHashes = %v, want [hash-abc-123]", env.prog.deletedHashes)
 	}
-	listAfter, _ := env.db.Bangumi.ListAllWithDetails(context.Background())
+	listAfter, _ := env.db.Anime.List(context.Background())
 	if len(listAfter) != 0 {
-		t.Fatalf("expected 0 bangumis after hard delete, got %d", len(listAfter))
+		t.Fatalf("expected 0 animes after hard delete, got %d", len(listAfter))
 	}
 
 	// 7. Reset all
-	_ = env.db.Bangumi.Create(&model.Bangumi{OfficialTitle: "测试重置", Season: 1})
+	_ = env.db.Anime.Create(context.Background(), &model.Anime{Title: "测试重置", Season: 1})
 	if rec := env.doJSON(http.MethodGet, "/api/v1/bangumi/reset/all", cookie, nil); rec.Code != http.StatusOK {
 		t.Fatalf("GET /bangumi/reset/all = %d", rec.Code)
 	}
-	listAfter, _ = env.db.Bangumi.ListAllWithDetails(context.Background())
+	listAfter, _ = env.db.Anime.List(context.Background())
 	if len(listAfter) != 0 {
-		t.Fatalf("expected 0 bangumis after reset/all, got %d", len(listAfter))
+		t.Fatalf("expected 0 animes after reset/all, got %d", len(listAfter))
 	}
 }
 
@@ -906,23 +936,23 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 	const feedURL = "https://mikanani.me/RSS/Bangumi?bangumiId=3391&subgroupid=583"
 	const posterURL = "https://mikanani.me/images/Bangumi/202407/makeine.jpg"
 
-	env := newAPITestEnv(t, WithTorrentAnalyser(func(_ context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error) {
-		return &model.Bangumi{
-			OfficialTitle: "败犬女主太多了",
-			Year:          "2024",
-			Season:        1,
-			RSSLink:       rssLink,
-			PosterLink:    posterURL,
+	env := newAPITestEnv(t, WithTorrentAnalyser(func(_ context.Context, _ parser.AnalyseInput) (*parser.AnalyseResult, error) {
+		return &parser.AnalyseResult{
+			Meta: &parser.TitleMeta{
+				Title:      "败犬女主太多了",
+				Season:     1,
+				Group:      "ANi",
+				Resolution: "1080p",
+			},
+			Anime: &model.Anime{
+				Title:     "败犬女主太多了",
+				Year:      "2024",
+				Season:    1,
+				PosterURL: posterURL,
+				Enabled:   true,
+			},
 			IncludeFilter: "1080p",
 			ExcludeFilter: "720p",
-			EpisodeMetadata: []model.EpisodeMetadata{
-				{
-					Title:      "败犬女主太多了",
-					Season:     1,
-					Group:      "ANi",
-					Resolution: "1080p",
-				},
-			},
 		}, nil
 	}))
 	_, cookie := env.login("adminadmin")
@@ -991,7 +1021,7 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 	if len(rssList) != 1 || rssList[0].Name != "败犬女主太多了" || !rssList[0].Enabled {
 		t.Fatalf("unexpected subscribed rss: %+v", rssList)
 	}
-	if rssList[0].Source != string(rss.SourceMikan) || rssList[0].Scope != string(rss.ScopeBangumiSubgroup) || rssList[0].Aggregate {
+	if rssList[0].Source != string(rss.SourceMikan) || rssList[0].Scope != string(rss.ScopeBangumiSubgroup) || rssList[0].IsAggregate() {
 		t.Fatalf("unexpected subscribed rss source/scope/aggregate: %+v", rssList[0])
 	}
 	if len(env.prog.refreshedIDs) != 1 {
@@ -1035,8 +1065,8 @@ func TestSingleBangumiRSSFlowAndTorrentEndpoints(t *testing.T) {
 		t.Fatalf("expected disabled torrent status=disabled, got %+v err=%v", gotTorrent, err)
 	}
 
-	// 6.5 POST /api/v1/torrent/retry 触发精准重试
-	retryURL := "/api/v1/torrent/retry?url=" + url.QueryEscape("https://mikanani.me/Download/makeine_02_720p.torrent")
+	// 6.5 POST /api/v1/torrent/retry 支持按自增整数主键 (?id=) 精准重试
+	retryURL := "/api/v1/torrent/retry?id=" + strconv.Itoa(int(gotTorrent.ID))
 	rec = env.doJSON(http.MethodPost, retryURL, cookie, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /torrent/retry = %d, body=%s", rec.Code, rec.Body.String())

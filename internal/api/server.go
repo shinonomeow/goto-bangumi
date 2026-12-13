@@ -36,12 +36,12 @@ type ProgramController interface {
 	Reload(ctx context.Context) error
 	CheckDownloader(ctx context.Context) error
 	RefreshAllRSS(ctx context.Context) error
-	RefreshRSS(ctx context.Context, item *model.RSSItem) error
+	RefreshRSS(ctx context.Context, feed *model.RSSFeed) error
 	DeleteDownloads(ctx context.Context, hashes []string) error
-	SubmitDownload(ctx context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error
+	SubmitDownload(ctx context.Context, torrent *model.Torrent, anime *model.Anime) error
 	RetryTorrent(ctx context.Context, link string) error
 	CancelTorrent(ctx context.Context, link string)
-	CancelBangumiTorrents(ctx context.Context, ids []uint)
+	CancelAnimeTorrents(ctx context.Context, ids []uint)
 }
 
 // Option 配置 Server 的可选依赖。
@@ -104,8 +104,8 @@ func WithRSSClient(client *rss.Client) Option {
 	}
 }
 
-// WithTorrentAnalyser 注入种子元信息解析回调（默认使用 parser.TorrentToBangumi）。
-func WithTorrentAnalyser(fn func(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error)) Option {
+// WithTorrentAnalyser 注入种子元信息解析回调（默认使用 parser.Analyse）。
+func WithTorrentAnalyser(fn func(ctx context.Context, in parser.AnalyseInput) (*parser.AnalyseResult, error)) Option {
 	return func(s *Server) {
 		if fn != nil {
 			s.analyseTorrent = fn
@@ -141,7 +141,7 @@ type Server struct {
 	readLog      func() (string, error)
 	clearLog     func() error
 	testNotify     func(ctx context.Context, cfg *conf.NotificationConfig) error
-	analyseTorrent func(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error)
+	analyseTorrent func(ctx context.Context, in parser.AnalyseInput) (*parser.AnalyseResult, error)
 	rssClient      *rss.Client
 	shutdown       func()
 	version        string
@@ -171,7 +171,7 @@ func NewServer(port int, webuiFS fs.FS, opts ...Option) *Server {
 		readLog:        logger.ReadLog,
 		clearLog:       logger.ClearLog,
 		testNotify:     notification.SendTest,
-		analyseTorrent: parser.TorrentToBangumi,
+		analyseTorrent: parser.Analyse,
 		rssClient:      rss.NewClient(defaultNetworkGetter{}),
 		version:        defaultVersion,
 		httpServer: &http.Server{

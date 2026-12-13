@@ -118,8 +118,8 @@ type Pipeline struct {
 	downloader *download.DownloadClient
 	opts       Options
 
-	renameFn func(ctx context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error
-	notifyFn func(ctx context.Context, torrent *model.Torrent, bangumi *model.Bangumi)
+	renameFn func(ctx context.Context, torrent *model.Torrent, anime *model.Anime) error
+	notifyFn func(ctx context.Context, torrent *model.Torrent, anime *model.Anime)
 
 	// mu 仅保护 runCtx、closed 与 inFlight 表，不嵌套 watcher.mu 或任何 I/O
 	mu       sync.Mutex
@@ -219,8 +219,11 @@ func (p *Pipeline) Enqueue(ctx context.Context, torrent *model.Torrent) (bool, e
 	if torrent == nil || torrent.Link == "" {
 		return false, errors.New("[pipeline] 种子或链接为空")
 	}
-	if torrent.Bangumi != nil && torrent.BangumiID == 0 {
-		torrent.BangumiID = torrent.Bangumi.ID
+	if torrent.Anime != nil && torrent.AnimeID == nil && torrent.Anime.ID > 0 {
+		torrent.AnimeID = model.UintPtr(torrent.Anime.ID)
+	}
+	if torrent.Subscription != nil && torrent.SubscriptionID == nil && torrent.Subscription.ID > 0 {
+		torrent.SubscriptionID = model.UintPtr(torrent.Subscription.ID)
 	}
 	torrent.Status = model.TorrentPending
 
@@ -243,8 +246,11 @@ func (p *Pipeline) SubmitManual(ctx context.Context, torrent *model.Torrent) err
 	if torrent == nil || torrent.Link == "" {
 		return errors.New("[pipeline] 种子或链接为空")
 	}
-	if torrent.Bangumi != nil && torrent.BangumiID == 0 {
-		torrent.BangumiID = torrent.Bangumi.ID
+	if torrent.Anime != nil && torrent.AnimeID == nil && torrent.Anime.ID > 0 {
+		torrent.AnimeID = model.UintPtr(torrent.Anime.ID)
+	}
+	if torrent.Subscription != nil && torrent.SubscriptionID == nil && torrent.Subscription.ID > 0 {
+		torrent.SubscriptionID = model.UintPtr(torrent.Subscription.ID)
 	}
 
 	existing, err := p.db.Torrent.GetByURL(ctx, torrent.Link)
@@ -332,12 +338,12 @@ func (p *Pipeline) Cancel(ctx context.Context, link string) {
 	}
 }
 
-// CancelByBangumiIDs 取消指定番剧集合关联的全部在途种子任务。
-func (p *Pipeline) CancelByBangumiIDs(ctx context.Context, ids []uint) {
+// CancelByAnimeIDs 取消指定番剧季集合关联的全部在途种子任务。
+func (p *Pipeline) CancelByAnimeIDs(ctx context.Context, ids []uint) {
 	if len(ids) == 0 {
 		return
 	}
-	torrents, err := p.db.Torrent.ListByBangumiIDs(ctx, ids)
+	torrents, err := p.db.Torrent.ListByAnimeIDs(ctx, ids)
 	if err != nil {
 		slog.Warn("[pipeline] 查询番剧关联种子以取消任务失败", "ids", ids, "error", err)
 		return
@@ -360,11 +366,13 @@ func (p *Pipeline) Disable(ctx context.Context, torrent *model.Torrent) error {
 			return err
 		}
 		t := &model.Torrent{
-			Link:      torrent.Link,
-			Name:      torrent.Name,
-			BangumiID: torrent.BangumiID,
-			Homepage:  torrent.Homepage,
-			Status:    model.TorrentDisabled,
+			Link:           torrent.Link,
+			Name:           torrent.Name,
+			AnimeID:        torrent.AnimeID,
+			SubscriptionID: torrent.SubscriptionID,
+			RSSID:          torrent.RSSID,
+			Homepage:       torrent.Homepage,
+			Status:         model.TorrentDisabled,
 		}
 		return p.db.Torrent.Update(ctx, t)
 	}
@@ -372,8 +380,11 @@ func (p *Pipeline) Disable(ctx context.Context, torrent *model.Torrent) error {
 	if existing.Name == "" && torrent.Name != "" {
 		existing.Name = torrent.Name
 	}
-	if torrent.BangumiID > 0 {
-		existing.BangumiID = torrent.BangumiID
+	if torrent.AnimeID != nil {
+		existing.AnimeID = torrent.AnimeID
+	}
+	if torrent.SubscriptionID != nil {
+		existing.SubscriptionID = torrent.SubscriptionID
 	}
 	existing.Status = model.TorrentDisabled
 	existing.FailedStage = ""
@@ -415,7 +426,7 @@ func (p *Pipeline) Stats(ctx context.Context) (Stats, error) {
 }
 
 func (p *Pipeline) recoverDownloading(ctx context.Context) error {
-	downloading, err := p.db.Torrent.ListByStatusWithBangumi(ctx, model.TorrentDownloading, 0)
+	downloading, err := p.db.Torrent.ListByStatusWithDetails(ctx, model.TorrentDownloading, 0)
 	if err != nil {
 		return err
 	}
@@ -444,7 +455,7 @@ func (p *Pipeline) notifyCompletedAsync(t *model.Torrent) {
 		return
 	}
 	p.wg.Go(func() {
-		p.notifyFn(runCtx, t, t.Bangumi)
+		p.notifyFn(runCtx, t, t.Anime)
 	})
 	p.mu.Unlock()
 }

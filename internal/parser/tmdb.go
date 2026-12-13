@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -13,6 +14,38 @@ import (
 	"goto-bangumi/internal/apperrors"
 	"goto-bangumi/internal/model"
 )
+
+// TMDBInfo 表示从 TMDB API 解析出的单季番剧结构化元数据。
+type TMDBInfo struct {
+	ID              int
+	Year            string
+	OriginalTitle   string
+	AirDate         string
+	EpisodeCount    int
+	Title           string
+	Season          int
+	PosterLink      string
+	VoteAverage     float64
+	BroadcastStatus string
+}
+
+// ToAnimeSource 将 TMDB 解析结果转换为统一的数据库外部源快照模型。
+func (t *TMDBInfo) ToAnimeSource(syncedAt time.Time) model.AnimeSource {
+	return model.AnimeSource{
+		Provider:        model.ProviderTMDB,
+		ExternalID:      strconv.Itoa(t.ID),
+		Season:          t.Season,
+		Title:           t.Title,
+		OriginalTitle:   t.OriginalTitle,
+		PosterURL:       t.PosterLink,
+		Year:            t.Year,
+		EpisodeCount:    t.EpisodeCount,
+		AirDate:         t.AirDate,
+		BroadcastStatus: t.BroadcastStatus,
+		VoteAverage:     t.VoteAverage,
+		SyncedAt:        syncedAt,
+	}
+}
 
 const (
 	// tmdbURL is the base URL for TMDB API
@@ -47,6 +80,20 @@ func tmdbLanguage(lang string) string {
 		return "en-US"
 	default:
 		return "zh-CN"
+	}
+}
+
+func mapTMDBBroadcastStatus(status string, inProduction bool) string {
+	switch status {
+	case "Ended", "Canceled":
+		return model.BroadcastEnded
+	case "Returning Series", "In Production":
+		return model.BroadcastAiring
+	default:
+		if inProduction {
+			return model.BroadcastAiring
+		}
+		return model.BroadcastUnknown
 	}
 }
 
@@ -154,7 +201,7 @@ func FindAnimation(contents []ShowInfo) *ShowInfo {
 }
 
 // ParseTMDB searches and parses TMDB information for a bangumi
-func (p *Parser) ParseTMDB(ctx context.Context, title string, language string) (*model.TmdbItem, error) {
+func (p *Parser) ParseTMDB(ctx context.Context, title string, language string) (*TMDBInfo, error) {
 	slog.Debug("[TMDB] Starting TMDB parser", "title", title, "language", language)
 
 	// First search attempt
@@ -207,18 +254,22 @@ func (p *Parser) ParseTMDB(ctx context.Context, title string, language string) (
 		year = strconv.Itoa(seasonTime.Year())
 	}
 
-	// 构造海报链接
-	posterLink := tmdbImgURL + lastSeason.PosterPath
+	// 构造海报链接（优先当前季海报，缺失时回退剧集主海报，均为空时留空）
+	var posterLink string
+	if posterPath := cmp.Or(lastSeason.PosterPath, tvShow.PosterPath); posterPath != "" {
+		posterLink = tmdbImgURL + posterPath
+	}
 
-	return &model.TmdbItem{
-		ID:            tvShow.ID,
-		Year:          year,
-		OriginalTitle: tvShow.OriginalName,
-		AirDate:       lastSeason.AirDate,
-		EpisodeCount:  lastSeason.EpisodeCount,
-		Title:         tvShow.Name,
-		Season:        lastSeason.SeasonNumber,
-		PosterLink:    posterLink,
-		VoteAverage:   tvShow.VoteAverage,
+	return &TMDBInfo{
+		ID:              tvShow.ID,
+		Year:            year,
+		OriginalTitle:   tvShow.OriginalName,
+		AirDate:         lastSeason.AirDate,
+		EpisodeCount:    lastSeason.EpisodeCount,
+		Title:           tvShow.Name,
+		Season:          lastSeason.SeasonNumber,
+		PosterLink:      posterLink,
+		VoteAverage:     tvShow.VoteAverage,
+		BroadcastStatus: mapTMDBBroadcastStatus(tvShow.Status, tvShow.InProduction),
 	}, nil
 }

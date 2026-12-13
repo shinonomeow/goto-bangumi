@@ -156,19 +156,19 @@ func (p *Program) RefreshAllRSS(ctx context.Context) error {
 	if rt == nil || rt.refresher == nil || rt.pipeline == nil {
 		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
 	}
-	return rt.refresher.RefreshAll(ctx, rt.pipeline, 0)
+	return rt.refresher.RefreshAll(ctx, rt.pipeline)
 }
 
-// RefreshRSS 立即使用当前运行代次刷新单个 RSS 订阅。
-func (p *Program) RefreshRSS(ctx context.Context, item *model.RSSItem) error {
-	if item == nil {
+// RefreshRSS 立即使用当前运行代次刷新单个 RSS 订阅源。
+func (p *Program) RefreshRSS(ctx context.Context, feed *model.RSSFeed) error {
+	if feed == nil {
 		return errors.New("[program] RSS 项为空")
 	}
 	rt := p.currentRuntime()
 	if rt == nil || rt.refresher == nil || rt.pipeline == nil {
 		return errors.New("[program] 后台服务未运行，无法刷新 RSS")
 	}
-	rt.refresher.RefreshFeed(ctx, item, rt.pipeline)
+	rt.refresher.RefreshFeed(ctx, feed, rt.pipeline)
 	return nil
 }
 
@@ -185,7 +185,7 @@ func (p *Program) DeleteDownloads(ctx context.Context, hashes []string) error {
 }
 
 // SubmitDownload 向当前运行代次的种子流水线提交单个种子下载（新建或重置失败/禁用状态后入队）。
-func (p *Program) SubmitDownload(ctx context.Context, torrent *model.Torrent, bangumi *model.Bangumi) error {
+func (p *Program) SubmitDownload(ctx context.Context, torrent *model.Torrent, anime *model.Anime) error {
 	if torrent == nil {
 		return errors.New("[program] 种子为空")
 	}
@@ -193,10 +193,10 @@ func (p *Program) SubmitDownload(ctx context.Context, torrent *model.Torrent, ba
 	if rt == nil || rt.pipeline == nil {
 		return errors.New("[program] 后台服务未运行，无法提交下载任务")
 	}
-	if bangumi != nil {
-		torrent.Bangumi = bangumi
-		if torrent.BangumiID == 0 {
-			torrent.BangumiID = bangumi.ID
+	if anime != nil {
+		torrent.Anime = anime
+		if torrent.AnimeID == nil && anime.ID > 0 {
+			torrent.AnimeID = model.UintPtr(anime.ID)
 		}
 	}
 	return rt.pipeline.SubmitManual(ctx, torrent)
@@ -220,13 +220,13 @@ func (p *Program) CancelTorrent(ctx context.Context, link string) {
 	rt.pipeline.Cancel(ctx, link)
 }
 
-// CancelBangumiTorrents 取消指定番剧关联的所有在途种子任务（若后台未运行则安全忽略）。
-func (p *Program) CancelBangumiTorrents(ctx context.Context, ids []uint) {
+// CancelAnimeTorrents 取消指定番剧季关联的所有在途种子任务（若后台未运行则安全忽略）。
+func (p *Program) CancelAnimeTorrents(ctx context.Context, ids []uint) {
 	rt := p.currentRuntime()
 	if rt == nil || rt.pipeline == nil {
 		return
 	}
-	rt.pipeline.CancelByBangumiIDs(ctx, ids)
+	rt.pipeline.CancelByAnimeIDs(ctx, ids)
 }
 
 // Run 阻塞管理后台运行代次的启动、暂停、热重载与优雅退出，直到 ctx 被取消且当前代次安全停止。

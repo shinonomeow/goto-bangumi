@@ -87,7 +87,7 @@ func (p *Pipeline) dispatchPending(ctx context.Context) time.Duration {
 	}
 
 	// 多取 len(skip) 条，跳过当前已在执行中的记录，保证凑够 available 个可派发任务
-	candidates, err := p.db.Torrent.ListByStatusWithBangumi(ctx, model.TorrentPending, available+len(skip)+1)
+	candidates, err := p.db.Torrent.ListByStatusWithDetails(ctx, model.TorrentPending, available+len(skip)+1)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("[pipeline] 查询待推送种子失败", "error", err)
@@ -126,7 +126,7 @@ func (p *Pipeline) dispatchPending(ctx context.Context) time.Duration {
 }
 
 func (p *Pipeline) hasPendingWaiting(ctx context.Context, skip map[string]struct{}) bool {
-	candidates, err := p.db.Torrent.ListByStatusWithBangumi(ctx, model.TorrentPending, len(skip)+1)
+	candidates, err := p.db.Torrent.ListByStatusWithDetails(ctx, model.TorrentPending, len(skip)+1)
 	if err != nil {
 		return false
 	}
@@ -148,18 +148,23 @@ func (p *Pipeline) execAdd(ctx context.Context, torrent *model.Torrent, entry *i
 		p.wakeDispatch()
 	}()
 
-	bangumi := torrent.Bangumi
-	if bangumi == nil && torrent.BangumiID > 0 {
-		loaded, err := p.db.Bangumi.GetByIDUnscoped(ctx, torrent.BangumiID)
+	anime := torrent.Anime
+	if anime == nil && torrent.AnimeID != nil {
+		loaded, err := p.db.Anime.GetByID(ctx, *torrent.AnimeID)
 		if err == nil {
-			bangumi = loaded
-			torrent.Bangumi = loaded
+			anime = loaded
+			torrent.Anime = loaded
 		} else if !errors.Is(err, apperrors.ErrNotFound) && ctx.Err() == nil {
-			slog.Warn("[pipeline] 补查种子关联番剧失败", "torrent", torrent.Name, "bangumi_id", torrent.BangumiID, "error", err)
+			slog.Warn("[pipeline] 补查种子关联番剧失败", "torrent", torrent.Name, "anime_id", *torrent.AnimeID, "error", err)
 		}
 	}
-	if bangumi == nil {
-		errMsg := fmt.Sprintf("missing bangumi metadata for torrent %s", torrent.Name)
+	if torrent.Subscription == nil && torrent.SubscriptionID != nil {
+		if loadedSub, err := p.db.Subscription.GetByID(ctx, *torrent.SubscriptionID); err == nil {
+			torrent.Subscription = loadedSub
+		}
+	}
+	if anime == nil {
+		errMsg := fmt.Sprintf("missing anime metadata for torrent %s", torrent.Name)
 		slog.Error("[pipeline] 推送下载失败：缺少关联番剧信息", "torrent", torrent.Name, "link", torrent.Link)
 		if _, err := p.db.Torrent.MarkFailed(ctx, torrent.Link, model.TorrentPending, model.StageAdding, errMsg); err != nil && ctx.Err() == nil {
 			slog.Error("[pipeline] 标记推送失败状态出错", "torrent", torrent.Name, "error", err)
@@ -167,7 +172,7 @@ func (p *Pipeline) execAdd(ctx context.Context, torrent *model.Torrent, entry *i
 		return
 	}
 
-	savePath := bangumi.SavePath()
+	savePath := torrent.EffectiveSavePath()
 	var hash string
 	err := retryDo(ctx, p.opts.AddRetry, "add torrent", torrent.Name, func(callCtx context.Context) error {
 		var addErr error

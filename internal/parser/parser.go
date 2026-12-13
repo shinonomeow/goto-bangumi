@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 
 	"goto-bangumi/internal/conf"
-	"goto-bangumi/internal/model"
 	"goto-bangumi/internal/network"
 )
 
@@ -48,6 +47,14 @@ func (p *Parser) httpClient() HTTPClient {
 	return network.Default()
 }
 
+// DefaultFilters 返回当前 Parser 配置的默认包含与排除正则规则。
+func (p *Parser) DefaultFilters() (include, exclude string) {
+	if p == nil {
+		return "", ""
+	}
+	return p.include, p.exclude
+}
+
 var defaultParser atomic.Pointer[Parser]
 
 func init() {
@@ -76,9 +83,9 @@ func Init(client HTTPClient, cfg *conf.RssParserConfig) {
 	InitTitleRules()
 }
 
-// TorrentToBangumi 使用默认 Parser 从 torrent 解析出 bangumi 信息。
-func TorrentToBangumi(ctx context.Context, torrent *model.Torrent, rssLink string) (*model.Bangumi, error) {
-	return Default().TorrentToBangumi(ctx, torrent, rssLink)
+// Analyse 使用默认 Parser 对种子输入执行多源聚合解析。
+func Analyse(ctx context.Context, in AnalyseInput) (*AnalyseResult, error) {
+	return Default().Analyse(ctx, in)
 }
 
 // SearchURL 使用默认 Parser 生成 TMDB 搜索 URL。

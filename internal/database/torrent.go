@@ -14,43 +14,70 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// TorrentDB 封装 Torrent 表的数据库操作。
+// TorrentDB 封装 torrents 种子流水线表的数据库操作。
 type TorrentDB struct {
 	gorm *gorm.DB
 }
 
-// Create 创建种子（若相同 link 已存在则跳过）。
+func normalizeTorrentDefaults(torrent *model.Torrent) {
+	if torrent.Status == "" {
+		torrent.Status = model.TorrentPending
+	}
+	if torrent.Version <= 0 {
+		torrent.Version = 1
+	}
+	if torrent.Anime != nil && torrent.AnimeID == nil && torrent.Anime.ID > 0 {
+		torrent.AnimeID = model.UintPtr(torrent.Anime.ID)
+	}
+	if torrent.Subscription != nil && torrent.SubscriptionID == nil && torrent.Subscription.ID > 0 {
+		torrent.SubscriptionID = model.UintPtr(torrent.Subscription.ID)
+	}
+	if torrent.RSSFeed != nil && torrent.RSSID == nil && torrent.RSSFeed.ID > 0 {
+		torrent.RSSID = model.UintPtr(torrent.RSSFeed.ID)
+	}
+}
+
+// Create 创建种子（若相同 link 已存在则幂等跳过）。
 func (t *TorrentDB) Create(ctx context.Context, torrent *model.Torrent) error {
 	_, err := t.CreateIfNotExists(ctx, torrent)
 	return err
 }
 
-// CreateIfNotExists 创建种子并返回是否实际插入了新记录（已存在时返回 false, nil）。
+// CreateIfNotExists 幂等创建种子并返回是否实际插入了新记录（已存在相同 link 时返回 false, nil）。
 func (t *TorrentDB) CreateIfNotExists(ctx context.Context, torrent *model.Torrent) (bool, error) {
-	if torrent.Status == "" {
-		torrent.Status = model.TorrentPending
+	normalizeTorrentDefaults(torrent)
+
+	res := t.gorm.WithContext(ctx).
+		Omit(clause.Associations).
+		Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "link"}},
+			DoNothing: true,
+		}).
+		Create(torrent)
+	if res.Error != nil {
+		return false, fmt.Errorf("create torrent (link=%s): %w", torrent.Link, res.Error)
 	}
-	// 先检查是否存在相同 link 的种子
-	var existing model.Torrent
-	err := t.gorm.WithContext(ctx).Where("Link = ?", torrent.Link).First(&existing).Error
-	if err == nil {
+	if res.RowsAffected == 0 {
 		slog.Debug("[database] 种子已存在，跳过创建", "link", torrent.Link)
 		return false, nil
-	}
-	if !errors.Is(err, apperrors.ErrNotFound) {
-		return false, fmt.Errorf("check existing torrent (link=%s): %w", torrent.Link, err)
-	}
-	// 创建新种子（忽略关联对象写回，避免误修改 Bangumi 表）
-	if err := t.gorm.WithContext(ctx).Omit(clause.Associations).Create(torrent).Error; err != nil {
-		return false, fmt.Errorf("create torrent (link=%s): %w", torrent.Link, err)
 	}
 	return true, nil
 }
 
-// Update 更新种子记录（不级联修改关联的 Bangumi）。
+// Update 更新或写入种子记录（不级联修改关联的 Anime / Subscription / RSSFeed）。
 func (t *TorrentDB) Update(ctx context.Context, torrent *model.Torrent) error {
-	if torrent.Status == "" {
-		torrent.Status = model.TorrentPending
+	normalizeTorrentDefaults(torrent)
+	if torrent.ID == 0 {
+		existing, err := t.GetByURL(ctx, torrent.Link)
+		if err != nil && !errors.Is(err, apperrors.ErrNotFound) {
+			return err
+		}
+		if existing != nil {
+			torrent.ID = existing.ID
+			if torrent.CreatedAt.IsZero() {
+				torrent.CreatedAt = existing.CreatedAt
+			}
+		}
 	}
 	return t.gorm.WithContext(ctx).Omit(clause.Associations).Save(torrent).Error
 }
@@ -58,7 +85,7 @@ func (t *TorrentDB) Update(ctx context.Context, torrent *model.Torrent) error {
 // MarkDownloading CAS 状态流转：pending -> downloading，记录下载器 UID 与推送时间。
 func (t *TorrentDB) MarkDownloading(ctx context.Context, link, duid string, pushedAt time.Time) (bool, error) {
 	res := t.gorm.WithContext(ctx).Model(&model.Torrent{}).
-		Where("Link = ? AND status = ?", link, model.TorrentPending).
+		Where("link = ? AND status = ?", link, model.TorrentPending).
 		Updates(map[string]any{
 			"status":       model.TorrentDownloading,
 			"download_uid": duid,
@@ -75,7 +102,7 @@ func (t *TorrentDB) MarkDownloading(ctx context.Context, link, duid string, push
 // UpdateDownloadUID 修正 downloading 状态种子的主下载 UID（如 qBittorrent Hybrid 种子截断 v2 hash）。
 func (t *TorrentDB) UpdateDownloadUID(ctx context.Context, link, duid string) (bool, error) {
 	res := t.gorm.WithContext(ctx).Model(&model.Torrent{}).
-		Where("Link = ? AND status = ?", link, model.TorrentDownloading).
+		Where("link = ? AND status = ?", link, model.TorrentDownloading).
 		Update("download_uid", duid)
 	if res.Error != nil {
 		return false, fmt.Errorf("update torrent duid (link=%s): %w", link, res.Error)
@@ -86,7 +113,7 @@ func (t *TorrentDB) UpdateDownloadUID(ctx context.Context, link, duid string) (b
 // MarkDownloaded CAS 状态流转：downloading -> downloaded。
 func (t *TorrentDB) MarkDownloaded(ctx context.Context, link string) (bool, error) {
 	res := t.gorm.WithContext(ctx).Model(&model.Torrent{}).
-		Where("Link = ? AND status = ?", link, model.TorrentDownloading).
+		Where("link = ? AND status = ?", link, model.TorrentDownloading).
 		Updates(map[string]any{
 			"status":       model.TorrentDownloaded,
 			"failed_stage": "",
@@ -101,7 +128,7 @@ func (t *TorrentDB) MarkDownloaded(ctx context.Context, link string) (bool, erro
 // MarkCompleted CAS 状态流转：from (downloaded 或 downloading) -> completed。
 func (t *TorrentDB) MarkCompleted(ctx context.Context, link string, from model.TorrentStatus) (bool, error) {
 	res := t.gorm.WithContext(ctx).Model(&model.Torrent{}).
-		Where("Link = ? AND status = ?", link, from).
+		Where("link = ? AND status = ?", link, from).
 		Updates(map[string]any{
 			"status":       model.TorrentCompleted,
 			"failed_stage": "",
@@ -116,7 +143,7 @@ func (t *TorrentDB) MarkCompleted(ctx context.Context, link string, from model.T
 // MarkFailed CAS 状态流转：from -> failed，记录失败阶段与错误详情。
 func (t *TorrentDB) MarkFailed(ctx context.Context, link string, from model.TorrentStatus, stage, errMsg string) (bool, error) {
 	res := t.gorm.WithContext(ctx).Model(&model.Torrent{}).
-		Where("Link = ? AND status = ?", link, from).
+		Where("link = ? AND status = ?", link, from).
 		Updates(map[string]any{
 			"status":       model.TorrentFailed,
 			"failed_stage": stage,
@@ -131,7 +158,7 @@ func (t *TorrentDB) MarkFailed(ctx context.Context, link string, from model.Torr
 // MarkDisabled 将种子标记为已禁用（清空失败信息）。
 func (t *TorrentDB) MarkDisabled(ctx context.Context, link string) (bool, error) {
 	res := t.gorm.WithContext(ctx).Model(&model.Torrent{}).
-		Where("Link = ?", link).
+		Where("link = ?", link).
 		Updates(map[string]any{
 			"status":       model.TorrentDisabled,
 			"failed_stage": "",
@@ -156,7 +183,7 @@ func (t *TorrentDB) ResetStatus(ctx context.Context, link string, from, to model
 		updates["pushed_at"] = nil
 	}
 	res := t.gorm.WithContext(ctx).Model(&model.Torrent{}).
-		Where("Link = ? AND status = ?", link, from).
+		Where("link = ? AND status = ?", link, from).
 		Updates(updates)
 	if res.Error != nil {
 		return false, fmt.Errorf("reset torrent status (link=%s): %w", link, res.Error)
@@ -164,56 +191,55 @@ func (t *TorrentDB) ResetStatus(ctx context.Context, link string, from, to model
 	return res.RowsAffected > 0, nil
 }
 
-// Delete 删除种子
+// Delete 根据 link 删除种子。
 func (t *TorrentDB) Delete(ctx context.Context, link string) error {
-	return t.gorm.WithContext(ctx).Where("Link = ?", link).Delete(&model.Torrent{}).Error
+	return t.DeleteByURL(ctx, link)
 }
 
-// DeleteByURL 根据 URL 删除种子
+// DeleteByURL 根据 URL 删除种子。
 func (t *TorrentDB) DeleteByURL(ctx context.Context, url string) error {
-	return t.gorm.WithContext(ctx).Where("Link = ?", url).Delete(&model.Torrent{}).Error
+	return t.gorm.WithContext(ctx).Where("link = ?", url).Delete(&model.Torrent{}).Error
 }
 
-// DeleteByDownloadUID 根据下载 UID 删除种子
+// DeleteByDownloadUID 根据下载 UID 删除种子。
 func (t *TorrentDB) DeleteByDownloadUID(ctx context.Context, duid string) error {
 	return t.gorm.WithContext(ctx).Where("download_uid = ?", duid).Delete(&model.Torrent{}).Error
 }
 
-// GetByID 根据 ID 获取种子
+// GetByID 根据自增主键 ID 获取种子。
 func (t *TorrentDB) GetByID(ctx context.Context, id uint) (*model.Torrent, error) {
 	var torrent model.Torrent
-	err := t.gorm.WithContext(ctx).First(&torrent, id).Error
-	if err != nil {
+	if err := t.gorm.WithContext(ctx).First(&torrent, id).Error; err != nil {
 		return nil, err
 	}
 	return &torrent, nil
 }
 
-// GetByURL 根据 URL 获取种子
+// GetByURL 根据种子链接获取种子。
 func (t *TorrentDB) GetByURL(ctx context.Context, url string) (*model.Torrent, error) {
 	var torrent model.Torrent
-	err := t.gorm.WithContext(ctx).Where("Link = ?", url).First(&torrent).Error
-	if err != nil {
+	if err := t.gorm.WithContext(ctx).Where("link = ?", url).First(&torrent).Error; err != nil {
 		return nil, err
 	}
 	return &torrent, nil
 }
 
-// GetByDownloadUID 根据下载 UID 获取种子
+// GetByDownloadUID 根据下载 UID 获取种子。
 func (t *TorrentDB) GetByDownloadUID(ctx context.Context, duid string) (*model.Torrent, error) {
 	var torrent model.Torrent
-	err := t.gorm.WithContext(ctx).Where("download_uid = ?", duid).First(&torrent).Error
-	if err != nil {
+	if err := t.gorm.WithContext(ctx).Where("download_uid = ?", duid).First(&torrent).Error; err != nil {
 		return nil, err
 	}
 	return &torrent, nil
 }
 
-// GetWithDetails 获取 Torrent 及其关联的 Bangumi 信息
+// GetWithDetails 获取 Torrent 及其关联的 Anime 与 Subscription 信息。
 func (t *TorrentDB) GetWithDetails(ctx context.Context, url string) (*model.Torrent, error) {
 	var torrent model.Torrent
-	err := t.gorm.WithContext(ctx).Preload("Bangumi").
-		Where("Link = ?", url).
+	err := t.gorm.WithContext(ctx).
+		Preload("Anime").
+		Preload("Subscription").
+		Where("link = ?", url).
 		First(&torrent).Error
 	if err != nil {
 		return nil, err
@@ -221,27 +247,20 @@ func (t *TorrentDB) GetWithDetails(ctx context.Context, url string) (*model.Torr
 	return &torrent, nil
 }
 
-// List 获取所有 Torrent 记录
+// List 获取所有 Torrent 记录。
 func (t *TorrentDB) List(ctx context.Context) ([]*model.Torrent, error) {
 	var torrents []*model.Torrent
-	err := t.gorm.WithContext(ctx).Find(&torrents).Error
+	err := t.gorm.WithContext(ctx).Order("id ASC").Find(&torrents).Error
 	return torrents, err
 }
 
-// ListWithDetails 获取所有 Torrent 及其关联信息
-func (t *TorrentDB) ListWithDetails(ctx context.Context) ([]*model.Torrent, error) {
-	var torrents []*model.Torrent
-	err := t.gorm.WithContext(ctx).Preload("Bangumi").
-		Find(&torrents).Error
-	return torrents, err
-}
-
-// ListByStatusWithBangumi 按状态按入库顺序查询种子并预加载关联的 Bangumi（limit <= 0 表示不限制）。
-func (t *TorrentDB) ListByStatusWithBangumi(ctx context.Context, status model.TorrentStatus, limit int) ([]*model.Torrent, error) {
+// ListByStatusWithDetails 按状态与入库顺序查询种子并预加载关联的 Anime 与 Subscription（limit <= 0 表示不限制）。
+func (t *TorrentDB) ListByStatusWithDetails(ctx context.Context, status model.TorrentStatus, limit int) ([]*model.Torrent, error) {
 	q := t.gorm.WithContext(ctx).
-		Preload("Bangumi").
+		Preload("Anime").
+		Preload("Subscription").
 		Where("status = ?", status).
-		Order("created_at ASC")
+		Order("created_at ASC, id ASC")
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
@@ -272,46 +291,62 @@ func (t *TorrentDB) CountByStatus(ctx context.Context) (map[model.TorrentStatus]
 	return counts, nil
 }
 
-// ListByBangumi 根据番剧信息获取种子列表
-func (t *TorrentDB) ListByBangumi(ctx context.Context, title string, season int, rssLink string) ([]*model.Torrent, error) {
-	var bangumi model.Bangumi
-	err := t.gorm.WithContext(ctx).Where("official_title = ? AND season = ? AND rss_link = ?", title, season, rssLink).First(&bangumi).Error
-	if err != nil {
-		if errors.Is(err, apperrors.ErrNotFound) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var torrents []*model.Torrent
-	err = t.gorm.WithContext(ctx).Where("bangumi_id = ?", bangumi.ID).Find(&torrents).Error
-	return torrents, err
-}
-
-// ListByBangumiIDs 根据番剧 ID 列表获取关联的所有种子记录
-func (t *TorrentDB) ListByBangumiIDs(ctx context.Context, ids []uint) ([]*model.Torrent, error) {
+// ListByAnimeIDs 根据番剧季 ID 列表获取关联的所有种子记录。
+func (t *TorrentDB) ListByAnimeIDs(ctx context.Context, ids []uint) ([]*model.Torrent, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	var torrents []*model.Torrent
-	err := t.gorm.WithContext(ctx).Where("bangumi_id IN ?", ids).Find(&torrents).Error
+	err := t.gorm.WithContext(ctx).Where("anime_id IN ?", ids).Order("episode ASC, id ASC").Find(&torrents).Error
 	return torrents, err
 }
 
-// CheckNew 检查新种子（不存在的种子）
-func (t *TorrentDB) CheckNew(ctx context.Context, torrents []*model.Torrent) ([]*model.Torrent, error) {
-	var newTorrents []*model.Torrent
+// FindByLinks 单次批量查询给定链接列表中已入库的种子映射（消除逐条查询的 N+1 开销）。
+func (t *TorrentDB) FindByLinks(ctx context.Context, links []string) (map[string]*model.Torrent, error) {
+	if len(links) == 0 {
+		return nil, nil
+	}
+	var existing []*model.Torrent
+	if err := t.gorm.WithContext(ctx).Where("link IN ?", links).Find(&existing).Error; err != nil {
+		return nil, fmt.Errorf("batch find torrents by links: %w", err)
+	}
+	byLink := make(map[string]*model.Torrent, len(existing))
+	for _, tr := range existing {
+		byLink[tr.Link] = tr
+	}
+	return byLink, nil
+}
 
-	for _, torrent := range torrents {
-		existing, err := t.GetByURL(ctx, torrent.Link)
-		if err != nil && !errors.Is(err, apperrors.ErrNotFound) {
-			return nil, fmt.Errorf("check torrent exists (link=%s): %w", torrent.Link, err)
-		}
-		// 不存在的种子
-		if existing == nil {
-			slog.Debug("[CheckNew]发现新种子", "URL", torrent.Link)
-			newTorrents = append(newTorrents, torrent)
+// CheckNew 批量筛出尚未存在于数据库中的新种子（同时去重输入切片内的重复 link）。
+func (t *TorrentDB) CheckNew(ctx context.Context, torrents []*model.Torrent) ([]*model.Torrent, error) {
+	if len(torrents) == 0 {
+		return nil, nil
+	}
+	links := make([]string, 0, len(torrents))
+	for _, tr := range torrents {
+		if tr != nil && tr.Link != "" {
+			links = append(links, tr.Link)
 		}
 	}
+	existing, err := t.FindByLinks(ctx, links)
+	if err != nil {
+		return nil, err
+	}
 
+	seen := make(map[string]struct{}, len(torrents))
+	newTorrents := make([]*model.Torrent, 0, len(torrents))
+	for _, tr := range torrents {
+		if tr == nil || tr.Link == "" {
+			continue
+		}
+		if _, ok := existing[tr.Link]; ok {
+			continue
+		}
+		if _, dup := seen[tr.Link]; dup {
+			continue
+		}
+		seen[tr.Link] = struct{}{}
+		newTorrents = append(newTorrents, tr)
+	}
 	return newTorrents, nil
 }

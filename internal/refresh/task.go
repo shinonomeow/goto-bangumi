@@ -6,12 +6,9 @@ import (
 	"time"
 )
 
-const defaultRefreshGap = 2 * time.Second
-
 // Task 周期性刷新所有活跃 RSS 源的定时任务，实现 scheduler.Task 接口。
 type Task struct {
 	interval  time.Duration
-	gap       time.Duration
 	enabled   bool
 	refresher *Refresher
 	enqueuer  TorrentEnqueuer
@@ -21,7 +18,6 @@ type Task struct {
 func NewTask(interval time.Duration, refresher *Refresher, enqueuer TorrentEnqueuer) *Task {
 	t := &Task{
 		interval:  interval,
-		gap:       defaultRefreshGap,
 		enabled:   true,
 		refresher: refresher,
 		enqueuer:  enqueuer,
@@ -47,5 +43,5 @@ func (t *Task) Enable() bool {
 
 // Run 执行一轮全量活跃 RSS 刷新。
 func (t *Task) Run(ctx context.Context) error {
-	return t.refresher.RefreshAll(ctx, t.enqueuer, t.gap)
+	return t.refresher.RefreshAll(ctx, t.enqueuer)
 }

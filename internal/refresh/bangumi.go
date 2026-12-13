@@ -1,10 +1,13 @@
 package refresh
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,9 +18,12 @@ import (
 	"goto-bangumi/internal/rss"
 )
 
-// 流程为: 取种子列表 -> 对比数据库中已有的种子 -> 返回新增的种子 -> 检查是否有对应的番剧信息
-// -> 如果有 调用 filter, 返回符合条件的种子并交由 TorrentEnqueuer 统一入库与调度下载
-// -> 如果没有, 先过一下基础 filter, 然后调用解析创建番剧
+// 单轮刷新流程：
+// 拉取 RSS 并记录抓取状态 -> 批量排除数据库中已存在的种子 link -> 对新增种子做内存标题解析
+// -> 优先按外部强 ID (如 BgmID) 或 title_mappings 缓存 O(1) 定位 Anime；未命中时先过 RSS 粗过滤再调多源解析创建/归并 Anime
+// -> 检查 Anime 总开关（已禁用整番直接静默跳过，绝不重复建番）
+// -> 按 (anime_id, subgroup) 获取或自动派生字幕组追番规则 Subscription（不锁字幕组，支持多组并存）
+// -> 检查规则开关与正则过滤，计算叠加规则 Offset 后的标准集数，交由 TorrentEnqueuer 入库调度下载。
 
 // TorrentEnqueuer 抽象新种子的入队能力，解耦 refresh 与具体流水线实现。
 type TorrentEnqueuer interface {
@@ -35,7 +41,7 @@ type Refresher struct {
 	urlLocks map[string]*sync.Mutex
 }
 
-// New 创建 Refresher 实例；p 为 nil 时默认使用 parser.Default()，rssClient 由调用方显式注入
+// New 创建 Refresher 实例；p 为 nil 时默认使用 parser.Default()，rssClient 由调用方显式注入。
 func New(db *database.DB, p *parser.Parser, rssClient *rss.Client) *Refresher {
 	return &Refresher{
 		db:       db,
@@ -68,165 +74,337 @@ func (r *Refresher) bangumiParser() *parser.Parser {
 	return parser.Default()
 }
 
-func rssItemsToTorrents(items []rss.Item) []*model.Torrent {
-	torrents := make([]*model.Torrent, 0, len(items))
-	for _, item := range items {
-		var homepage string
-		if item.Mikan != nil {
-			homepage = item.Mikan.Homepage
-		}
-		torrents = append(torrents, &model.Torrent{
-			Name:     item.Title,
-			Link:     item.TorrentURL,
-			Homepage: homepage,
-		})
-	}
-	return torrents
-}
-
-func (r *Refresher) getTorrents(ctx context.Context, url string) []*model.Torrent {
-	feed, err := r.rss.Fetch(ctx, url)
-	if err != nil {
-		slog.Error("[getTorrents]从 RSS 获取种子列表失败", "URL", url, "error", err)
-		return nil
-	}
-	torrents := rssItemsToTorrents(feed.Items)
-	slog.Debug("[getTorrents]从 RSS 获取种子列表", "URL", url, "数量", len(torrents))
-	newTorrents, err := r.db.Torrent.CheckNew(ctx, torrents)
-	if err != nil {
-		slog.Error("[getTorrents]检查新种子失败", "URL", url, "error", err)
-		return nil
-	}
-	return newTorrents
-}
-
-// RefreshAll 依次刷新数据库中所有启用的 RSS 源。
-// gap > 0 时在相邻 RSS 源之间等待指定间隔以降低短时间请求压力（支持 ctx 取消及时打断）。
-func (r *Refresher) RefreshAll(ctx context.Context, enqueuer TorrentEnqueuer, gap time.Duration) error {
+// RefreshAll 依次刷新数据库中所有启用的 RSS 源（按站点限流统一由底层 network.Client 控制）。
+func (r *Refresher) RefreshAll(ctx context.Context, enqueuer TorrentEnqueuer) error {
 	rssList, err := r.db.RSS.ListActive(ctx)
 	if err != nil {
 		return fmt.Errorf("[refresh] 获取活跃 RSS 列表失败: %w", err)
 	}
 
 	slog.Debug("[refresh] 开始刷新活跃 RSS", "数量", len(rssList))
-	for i, item := range rssList {
+	for _, feed := range rssList {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		slog.Debug("[refresh] 刷新 RSS 源", "名称", item.Name, "URL", item.Link)
-		// 先发现新番再入队下载（同一 RSS 源与手动刷新自动互斥）
-		r.RefreshFeed(ctx, item, enqueuer)
-
-		if gap > 0 && i < len(rssList)-1 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			timer := time.NewTimer(gap)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
-		}
+		slog.Debug("[refresh] 刷新 RSS 源", "名称", feed.Name, "URL", feed.URL)
+		r.RefreshFeed(ctx, feed, enqueuer)
 	}
 	slog.Debug("[refresh] RSS 刷新完成")
 	return nil
 }
 
-// RefreshFeed 串行执行单个 RSS 源的新番发现与新种子入队（同 URL 自动互斥防重入）。
-func (r *Refresher) RefreshFeed(ctx context.Context, rssItem *model.RSSItem, enqueuer TorrentEnqueuer) {
-	if rssItem == nil {
+// RefreshFeed 单遍串行执行指定 RSS 源的新番发现、字幕组规则匹配与新种子入队（同 URL 自动互斥防重入）。
+func (r *Refresher) RefreshFeed(ctx context.Context, feed *model.RSSFeed, enqueuer TorrentEnqueuer) {
+	if feed == nil || strings.TrimSpace(feed.URL) == "" {
 		return
 	}
-	unlock := r.lockRSS(rssItem.Link)
+	unlock := r.lockRSS(feed.URL)
 	defer unlock()
 
-	r.FindNewBangumi(ctx, rssItem)
-	if ctx.Err() != nil {
-		return
-	}
-	r.RefreshRSS(ctx, rssItem.Link, enqueuer)
-}
-
-// FindNewBangumi 从 rss 里面看看有没有新的番剧
-func (r *Refresher) FindNewBangumi(ctx context.Context, rssItem *model.RSSItem) {
-	slog.Info("[FindNewBangumi]检查 RSS 是否有新的番剧", "RSS 名称", rssItem.Name)
-	feed, err := r.rss.Fetch(ctx, rssItem.Link)
+	slog.Info("[refresh] 刷新 RSS 源", "名称", feed.Name, "URL", feed.URL)
+	parsed, err := r.rss.Fetch(ctx, feed.URL)
+	now := time.Now()
 	if err != nil {
-		slog.Error("[FindNewBangumi]从 RSS 获取种子列表失败", "RSS 名称", rssItem.Name, "error", err)
+		slog.Error("[refresh] 拉取 RSS 失败", "名称", feed.Name, "URL", feed.URL, "error", err)
+		if ctx.Err() == nil && feed.ID > 0 {
+			_ = r.db.RSS.UpdateFetchStatus(ctx, feed.ID, now, err.Error())
+		}
 		return
 	}
-	torrents := rssItemsToTorrents(feed.Items)
-	for _, t := range torrents {
-		// 突然想起来, possess title 后,名字会和 torrent 里面的差很多,这时就会导致不停的创建
-		// 这就是之前 AB 会导致不停的创建的原因, 现在已经解决了
-		// 解决方案是在解析 RSS 条目时就对标题做规范化处理
-		_, err := r.db.Bangumi.GetByParseTitle(ctx, t.Name)
-		// 没有找到, 说明是新的番剧
-		// 先过一下基础 filter
-		if err != nil && errors.Is(err, apperrors.ErrNotFound) {
-			slog.Debug("[FindNewBangumi]没有找到番剧信息，可能是新的番剧", "种子名称", t.Name, "error", err)
-			if parser.FilterTorrent(t, rssItem.IncludeFilter, rssItem.ExcludeFilter) {
-				// 要进行一个去重, 一些torrent 是没必要都解析的
-				// 进行 metaparser 解析
-				slog.Info("[FindNewBangumi]发现新的番剧", "种子名称", t.Name)
-				r.createBangumi(ctx, t, rssItem)
-			}
-		}
+	if feed.ID > 0 {
+		_ = r.db.RSS.UpdateFetchStatus(ctx, feed.ID, now, "")
 	}
-}
 
-func (r *Refresher) createBangumi(ctx context.Context, torrent *model.Torrent, rssItem *model.RSSItem) {
-	bangumi, err := r.bangumiParser().TorrentToBangumi(ctx, torrent, rssItem.Link)
+	newItems, err := r.filterNewRSSItems(ctx, parsed.Items)
 	if err != nil {
-		if errors.Is(err, apperrors.ErrConfig) {
-			slog.Error("[createBangumi] 配置有误，跳过该番剧的添加，请检查配置", "种子名称", torrent.Name, "error", err)
-		} else {
-			slog.Warn("[createBangumi] 暂时性错误，跳过该番剧的添加，下轮刷新重试", "种子名称", torrent.Name, "error", err)
-		}
+		slog.Error("[refresh] 批量检查新种子失败", "URL", feed.URL, "error", err)
 		return
 	}
-	// 对 mikan 部份错误进行处理
-
-	if bangumi != nil {
-		slog.Debug("createBangumi", "名称", bangumi.OfficialTitle)
-		// if torrent.Homepage != "" && bangumi.MikanItem == nil {
-		// 	// 这里对应 mikan 未添加的情况, 一般出现在季度初
-		// 	// TODO: 没想好怎么处理, 先放着
-		// }
-		// 对 bangumi 进行处理，要看看有没有相同的 bangumi 项
-		// 有相同的就只更新metadata
-		if err := r.db.Bangumi.Create(bangumi); err != nil {
-			slog.Error("[createBangumi] 创建番剧失败", "种子名称", torrent.Name, "error", err)
-		}
+	slog.Debug("[refresh] 筛出未入库新种子", "URL", feed.URL, "总条目", len(parsed.Items), "新增", len(newItems))
+	if len(newItems) == 0 {
+		return
 	}
-}
 
-// RefreshRSS 拉取指定 RSS 的新增种子，按关联番剧规则过滤后交给 enqueuer 统一入库与调度。
-func (r *Refresher) RefreshRSS(ctx context.Context, url string, enqueuer TorrentEnqueuer) {
-	slog.Info("[RefreshRSS]刷新 RSS", "URL", url)
-	torrents := r.getTorrents(ctx, url)
-	slog.Debug("[RefreshRSS]获取种子列表", "数量", len(torrents))
-	for _, t := range torrents {
+	for _, item := range newItems {
 		if ctx.Err() != nil {
 			return
 		}
-		metaData, err := r.db.Bangumi.GetByParseTitle(ctx, t.Name)
-		slog.Debug("[RefreshRSS]检查番剧信息", "种子名称", t.Name, "error", err)
-		if err != nil {
+		r.processNewItem(ctx, feed, item, enqueuer)
+	}
+}
+
+func (r *Refresher) filterNewRSSItems(ctx context.Context, items []rss.Item) ([]rss.Item, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	links := make([]string, 0, len(items))
+	for _, it := range items {
+		if it.TorrentURL != "" {
+			links = append(links, it.TorrentURL)
+		}
+	}
+	existing, err := r.db.Torrent.FindByLinks(ctx, links)
+	if err != nil {
+		return nil, err
+	}
+
+	seen := make(map[string]struct{}, len(items))
+	out := make([]rss.Item, 0, len(items))
+	for _, it := range items {
+		if it.TorrentURL == "" {
 			continue
 		}
-		if parser.FilterTorrent(t, metaData.IncludeFilter, metaData.ExcludeFilter) {
-			t.BangumiID = metaData.ID
-			t.Bangumi = metaData
-			if enqueuer != nil {
-				if _, err := enqueuer.Enqueue(ctx, t); err != nil {
-					slog.Error("[RefreshRSS] 种子入队失败", "种子名称", t.Name, "error", err)
-				}
-			} else if err := r.db.Torrent.Create(ctx, t); err != nil {
-				slog.Error("[RefreshRSS] 保存种子失败", "种子名称", t.Name, "error", err)
-			}
+		if _, ok := existing[it.TorrentURL]; ok {
+			continue
 		}
+		if _, dup := seen[it.TorrentURL]; dup {
+			continue
+		}
+		seen[it.TorrentURL] = struct{}{}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+func (r *Refresher) processNewItem(ctx context.Context, feed *model.RSSFeed, item rss.Item, enqueuer TorrentEnqueuer) {
+	var homepage, bgmID, siteTitle, siteGroup, siteResolution string
+	if item.Mikan != nil {
+		homepage = item.Mikan.Homepage
+	}
+	if item.AniBT != nil {
+		bgmID = strings.TrimSpace(item.AniBT.BgmID)
+		siteTitle = strings.TrimSpace(item.AniBT.AnimeTitle)
+		siteGroup = strings.TrimSpace(item.AniBT.GroupName)
+		siteResolution = strings.TrimSpace(item.AniBT.Resolution)
+	}
+
+	meta := enrichTitleMeta(parser.ParseTitle(item.Title), item.AniBT)
+	parsedSeason := meta.EffectiveSeason()
+
+	// 1. 尝试零网络请求快速定位已有 Anime（先查外部强 ID，再查 title_mappings 唯一索引）
+	anime := r.lookupExistingAnime(ctx, bgmID, meta.Title, siteTitle, parsedSeason, meta.Group)
+
+	// 2. 未命中已有 Anime -> 先过 RSS 源级粗过滤，通过后再请求外部多源解析并归并落库
+	if anime == nil {
+		if !parser.FilterTitle(item.Title, feed.IncludeFilter, feed.ExcludeFilter) {
+			return
+		}
+		slog.Info("[refresh] 发现新番剧候选，开始解析元数据", "种子名称", item.Title)
+		resolved, err := r.analyseAndSaveAnime(ctx, item.Title, homepage, bgmID, siteTitle, siteGroup, siteResolution, meta)
+		if err != nil || resolved == nil {
+			return
+		}
+		anime = resolved
+	} else {
+		// 命中了已有 Anime，顺手补齐当前 (norm_title, season, subgroup) 精确映射以便下次直达
+		if norm := parser.NormalizeTitle(meta.Title); norm != "" {
+			_ = r.db.Anime.UpsertTitleMapping(ctx, &model.TitleMapping{
+				AnimeID:   anime.ID,
+				NormTitle: norm,
+				RawTitle:  meta.Title,
+				Season:    parsedSeason,
+				Subgroup:  meta.Group,
+			})
+		}
+	}
+
+	// 3. 检查番剧季总开关：被用户禁用的番剧直接静默跳过（不派生新字幕组规则、不入队）
+	if !anime.Enabled {
+		slog.Debug("[refresh] 番剧已被禁用，跳过种子", "番剧", anime.EffectiveTitle(), "种子", item.Title)
+		return
+	}
+
+	// 4. RSS 级粗过滤对已存在番剧的新种子同样生效
+	if !parser.FilterTitle(item.Title, feed.IncludeFilter, feed.ExcludeFilter) {
+		return
+	}
+
+	// 5. 获取或自动创建对应字幕组的追番规则（不锁字幕组，允许同番挂载多个字幕组规则）
+	defInclude, defExclude := r.bangumiParser().DefaultFilters()
+	sub, _, err := r.db.Subscription.GetOrCreate(ctx, &model.Subscription{
+		AnimeID:       anime.ID,
+		RSSID:         model.UintPtr(feed.ID),
+		Subgroup:      meta.Group,
+		IncludeFilter: defInclude,
+		ExcludeFilter: defExclude,
+		Enabled:       true,
+		Resolution:    meta.Resolution,
+		Subtitle:      meta.Sub,
+		SourceTag:     meta.Source,
+	})
+	if err != nil {
+		slog.Error("[refresh] 获取或创建追番规则失败", "番剧", anime.EffectiveTitle(), "字幕组", meta.Group, "error", err)
+		return
+	}
+	if !sub.Enabled {
+		slog.Debug("[refresh] 字幕组规则已停用，跳过种子", "番剧", anime.EffectiveTitle(), "字幕组", sub.Subgroup, "种子", item.Title)
+		return
+	}
+	if !parser.FilterTitle(item.Title, sub.IncludeFilter, sub.ExcludeFilter) {
+		return
+	}
+
+	// 6. 计算应用规则 Offset 后的标准集数并提交入队
+	torrent := buildTorrentFromItem(item, homepage, meta, anime, sub, feed.ID)
+	if enqueuer != nil {
+		if _, err := enqueuer.Enqueue(ctx, torrent); err != nil {
+			slog.Error("[refresh] 种子入队失败", "种子名称", torrent.Name, "error", err)
+		}
+	} else if err := r.db.Torrent.Create(ctx, torrent); err != nil {
+		slog.Error("[refresh] 保存种子失败", "种子名称", torrent.Name, "error", err)
+	}
+}
+
+func (r *Refresher) lookupExistingAnime(ctx context.Context, bgmID, parsedTitle, siteTitle string, season int, subgroup string) *model.Anime {
+	if bgmID != "" {
+		if a, err := r.db.Anime.ResolveBySource(ctx, model.ProviderBgmTV, bgmID, 0); err == nil && a != nil {
+			return a
+		}
+	}
+	if norm := parser.NormalizeTitle(parsedTitle); norm != "" {
+		if a, err := r.db.Anime.ResolveByTitleMapping(ctx, norm, season, subgroup); err == nil && a != nil {
+			return a
+		}
+	}
+	if normSite := parser.NormalizeTitle(siteTitle); normSite != "" && normSite != parser.NormalizeTitle(parsedTitle) {
+		if a, err := r.db.Anime.ResolveByTitleMapping(ctx, normSite, season, subgroup); err == nil && a != nil {
+			return a
+		}
+	}
+	return nil
+}
+
+func (r *Refresher) analyseAndSaveAnime(
+	ctx context.Context,
+	torrentName, homepage, bgmID, siteTitle, siteGroup, siteResolution string,
+	meta *parser.TitleMeta,
+) (*model.Anime, error) {
+	res, err := r.bangumiParser().Analyse(ctx, parser.AnalyseInput{
+		Name:       torrentName,
+		Homepage:   homepage,
+		BgmID:      bgmID,
+		AnimeTitle: siteTitle,
+		Subgroup:   cmp.Or(siteGroup, meta.Group),
+	})
+	if err != nil {
+		if errors.Is(err, apperrors.ErrConfig) {
+			slog.Error("[refresh] 元数据解析配置有误，跳过添加，请检查配置", "种子名称", torrentName, "error", err)
+		} else {
+			slog.Warn("[refresh] 元数据解析遇到暂时性错误，下轮刷新重试", "种子名称", torrentName, "error", err)
+		}
+		return nil, err
+	}
+	if res == nil || res.Anime == nil {
+		return nil, nil
+	}
+
+	group := cmp.Or(meta.Group, siteGroup)
+	var mappings []model.TitleMapping
+	addMapping := func(raw string, season int) {
+		norm := parser.NormalizeTitle(raw)
+		if norm == "" {
+			return
+		}
+		if season <= 0 {
+			season = 1
+		}
+		mappings = append(mappings, model.TitleMapping{
+			NormTitle: norm,
+			RawTitle:  strings.TrimSpace(raw),
+			Season:    season,
+			Subgroup:  group,
+		})
+	}
+	addMapping(meta.Title, meta.EffectiveSeason())
+	addMapping(siteTitle, meta.EffectiveSeason())
+	addMapping(res.Anime.Title, res.Anime.EffectiveSeason())
+	res.Anime.TitleMappings = mappings
+
+	_ = siteResolution
+	saved, err := r.db.Anime.CreateOrMerge(ctx, res.Anime)
+	if err != nil {
+		slog.Error("[refresh] 保存番剧档案失败", "种子名称", torrentName, "error", err)
+		return nil, err
+	}
+	return saved, nil
+}
+
+func enrichTitleMeta(meta *parser.TitleMeta, anibt *rss.AniBTItem) *parser.TitleMeta {
+	if meta == nil {
+		meta = &parser.TitleMeta{Season: 1, Version: 1}
+	}
+	if anibt == nil {
+		return meta
+	}
+	if meta.Group == "" && anibt.GroupName != "" {
+		meta.Group = strings.TrimSpace(anibt.GroupName)
+	}
+	if meta.Resolution == "" && anibt.Resolution != "" {
+		meta.Resolution = strings.TrimSpace(anibt.Resolution)
+	}
+	if meta.Title == "" && anibt.AnimeTitle != "" {
+		meta.Title = strings.TrimSpace(anibt.AnimeTitle)
+	}
+	if meta.Episode == 0 && anibt.Episode != "" {
+		if ep, err := strconv.Atoi(strings.TrimSpace(anibt.Episode)); err == nil && ep > 0 {
+			meta.Episode = ep
+		}
+	}
+	if meta.Version <= 1 && strings.HasPrefix(strings.ToLower(anibt.Version), "v") {
+		if v, err := strconv.Atoi(strings.TrimPrefix(strings.ToLower(anibt.Version), "v")); err == nil && v > 1 {
+			meta.Version = v
+		}
+	}
+	return meta
+}
+
+func buildTorrentFromItem(
+	item rss.Item,
+	homepage string,
+	meta *parser.TitleMeta,
+	anime *model.Anime,
+	sub *model.Subscription,
+	rssID uint,
+) *model.Torrent {
+	offset := 0
+	var subID *uint
+	if sub != nil {
+		offset = sub.Offset
+		subID = model.UintPtr(sub.ID)
+	}
+
+	rawEp := meta.Episode
+	stdEp := 0
+	var epEnd *int
+	if meta.Collection {
+		if meta.EpisodeStart > 0 {
+			rawEp = meta.EpisodeStart
+			stdEp = max(meta.EpisodeStart+offset, 0)
+		}
+		if meta.EpisodeEnd > 0 {
+			end := max(meta.EpisodeEnd+offset, 0)
+			epEnd = &end
+		}
+	} else if meta.Episode > 0 {
+		stdEp = max(meta.Episode+offset, 0)
+	}
+
+	return &model.Torrent{
+		Link:           item.TorrentURL,
+		AnimeID:        model.UintPtr(anime.ID),
+		SubscriptionID: subID,
+		RSSID:          model.UintPtr(rssID),
+		Name:           item.Title,
+		Homepage:       homepage,
+		Subgroup:       meta.Group,
+		Resolution:     meta.Resolution,
+		RawEpisode:     rawEp,
+		Episode:        stdEp,
+		EpisodeEnd:     epEnd,
+		IsSpecial:      meta.Point5,
+		Version:        meta.EffectiveVersion(),
+		Status:         model.TorrentPending,
+		Anime:          anime,
+		Subscription:   sub,
 	}
 }

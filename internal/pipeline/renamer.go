@@ -35,7 +35,7 @@ func (p *Pipeline) dispatchRenames(ctx context.Context) {
 		return
 	}
 
-	candidates, err := p.db.Torrent.ListByStatusWithBangumi(ctx, model.TorrentDownloaded, available+len(skip))
+	candidates, err := p.db.Torrent.ListByStatusWithDetails(ctx, model.TorrentDownloaded, available+len(skip))
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("[pipeline] 查询待重命名种子失败", "error", err)
@@ -70,17 +70,17 @@ func (p *Pipeline) execRename(ctx context.Context, torrent *model.Torrent, entry
 		p.wakeRename()
 	}()
 
-	bangumiName := ""
-	if torrent.Bangumi != nil {
-		bangumiName = torrent.Bangumi.OfficialTitle
+	animeName := ""
+	if torrent.Anime != nil {
+		animeName = torrent.Anime.EffectiveTitle()
 	}
-	slog.Info("[pipeline] 开始重命名", "torrent", torrent.Name, "bangumi", bangumiName)
+	slog.Info("[pipeline] 开始重命名", "torrent", torrent.Name, "anime", animeName)
 
 	err := retryDo(ctx, p.opts.RenameRetry, "rename", torrent.Name, func(callCtx context.Context) error {
 		if p.renameFn == nil {
 			return nil
 		}
-		return p.renameFn(callCtx, torrent, torrent.Bangumi)
+		return p.renameFn(callCtx, torrent, torrent.Anime)
 	})
 	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		slog.Debug("[pipeline] 重命名任务已取消", "torrent", torrent.Name)

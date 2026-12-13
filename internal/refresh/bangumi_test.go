@@ -1,10 +1,13 @@
 package refresh
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"goto-bangumi/internal/conf"
 	"goto-bangumi/internal/database"
@@ -15,7 +18,7 @@ import (
 )
 
 type stubEnqueuer struct {
-	db      *database.DB
+	db       *database.DB
 	enqueued []*model.Torrent
 }
 
@@ -30,328 +33,290 @@ func (s *stubEnqueuer) Enqueue(ctx context.Context, torrent *model.Torrent) (boo
 	return created, nil
 }
 
-// TestFindNewBangumi_NormalFlow 测试 FindNewBangumi 的正常流程
-func TestFindNewBangumi_NormalFlow(t *testing.T) {
-	t.Parallel()
-	// 创建内存数据库
+func newRefreshTestDB(t *testing.T) *database.DB {
+	t.Helper()
 	memoryDB := ":memory:"
 	db, err := database.NewDB(&memoryDB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
 
-	rssURL := "https://mikanani.me/RSS/MyBangumi?token=test"
-	rssItem := &model.RSSItem{
-		Name: "我的番组",
-		Link: rssURL,
+// TestRefreshFeed_MyBangumiAggregateFlow 测试聚合订阅源单遍完成新番建档、跨源归并与种子入队。
+func TestRefreshFeed_MyBangumiAggregateFlow(t *testing.T) {
+	t.Parallel()
+	db := newRefreshTestDB(t)
+	ctx := context.Background()
+
+	feed := &model.RSSFeed{
+		Name:    "我的番组",
+		URL:     "https://mikanani.me/RSS/MyBangumi?token=test",
+		Enabled: true,
 	}
+	if err := db.RSS.Create(ctx, feed); err != nil {
+		t.Fatalf("create rss: %v", err)
+	}
+
 	r := New(db, nil, rss.NewClient(network.Default()))
-	r.FindNewBangumi(context.Background(), rssItem)
+	enqueuer := &stubEnqueuer{db: db}
+	r.RefreshFeed(ctx, feed, enqueuer)
 
-	// 等待 goroutine 完成
-	time.Sleep(1 * time.Second)
-
-	// 验证创建的番剧
-	finalBangumis, err := db.Bangumi.List()
+	animes, err := db.Anime.List(ctx)
 	if err != nil {
 		t.Fatalf("查询番剧列表失败: %v", err)
 	}
 
-	t.Logf("创建了 %d 个番剧", len(finalBangumis))
-
-	// 验证创建了预期的番剧
-	expectedBangumis := map[string]struct {
-		year   string
-		season int
+	expectedAnimes := map[string]struct {
+		year    string
+		season  int
+		mikanID string
+		tmdbID  string
 	}{
-		"弹珠汽水瓶里的千岁同学": {year: "2025", season: 1},
-		"跨越种族与你相恋":    {year: "2025", season: 1},
-		"桃源暗鬼":        {year: "2025", season: 1},
-		"异世界四重奏":      {year: "2019", season: 3},
+		"弹珠汽水瓶里的千岁同学": {year: "2025", season: 1, mikanID: "3774", tmdbID: "261343"},
+		"跨越种族与你相恋":    {year: "2025", season: 1, mikanID: "3749", tmdbID: "282662"},
+		"桃源暗鬼":        {year: "2025", season: 1, mikanID: "3676", tmdbID: "253811"},
+		"异世界四重奏":      {year: "2019", season: 3, mikanID: "3784", tmdbID: "87478"},
 	}
 
-	for _, bangumi := range finalBangumis {
-		t.Logf("番剧: %s, Year: %s, Season: %d, MikanID: %v, TmdbID: %v",
-			bangumi.OfficialTitle, bangumi.Year, bangumi.Season, bangumi.MikanID, bangumi.TmdbID)
-
-		expected, ok := expectedBangumis[bangumi.OfficialTitle]
+	if len(animes) < 4 {
+		t.Fatalf("期望至少创建 4 个番剧季，实际 %d 个", len(animes))
+	}
+	for _, a := range animes {
+		exp, ok := expectedAnimes[a.Title]
 		if !ok {
-			t.Logf("意外的番剧: %s", bangumi.OfficialTitle)
 			continue
 		}
-
-		if bangumi.Year != expected.year {
-			t.Errorf("番剧 '%s' 的 Year = %v, 期望 %v", bangumi.OfficialTitle, bangumi.Year, expected.year)
+		if a.Year != exp.year || a.Season != exp.season {
+			t.Errorf("番剧 %q got (year=%s, season=%d), want (%s, %d)", a.Title, a.Year, a.Season, exp.year, exp.season)
 		}
-		if bangumi.Season != expected.season {
-			t.Errorf("番剧 '%s' 的 Season = %v, 期望 %v", bangumi.OfficialTitle, bangumi.Season, expected.season)
+		if m := a.SourceByProvider(model.ProviderMikan); m == nil || m.ExternalID != exp.mikanID {
+			t.Errorf("番剧 %q mikan source = %+v, want %s", a.Title, m, exp.mikanID)
+		}
+		if tm := a.SourceByProvider(model.ProviderTMDB); tm == nil || tm.ExternalID != exp.tmdbID {
+			t.Errorf("番剧 %q tmdb source = %+v, want %s", a.Title, tm, exp.tmdbID)
+		}
+		if len(a.Subscriptions) == 0 {
+			t.Errorf("番剧 %q 应自动创建至少 1 条追番规则", a.Title)
 		}
 	}
 
-	// 验证创建了 4 个番剧
-	if len(finalBangumis) < 4 {
-		t.Errorf("期望至少创建 4 个番剧，但只创建了 %d 个", len(finalBangumis))
+	// 验证 RSS 拉取状态已落库
+	updatedFeed, err := db.RSS.GetByID(ctx, feed.ID)
+	if err != nil || updatedFeed.LastFetchedAt == nil || updatedFeed.LastError != "" {
+		t.Fatalf("expected RSS LastFetchedAt updated without error, got %+v err=%v", updatedFeed, err)
 	}
 }
 
-// TestGetTorrents 测试 getTorrents 函数
-func TestGetTorrents(t *testing.T) {
-	t.Parallel()
-	// 初始化内存数据库
-	memoryDB := ":memory:"
-	db, err := database.NewDB(&memoryDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	rssURL := "https://mikanani.me/RSS/MyBangumi?token=test"
-	r := New(db, nil, rss.NewClient(network.Default()))
-	torrents := r.getTorrents(context.Background(), rssURL)
-
-	// 验证返回的种子数量
-	if len(torrents) == 0 {
-		t.Fatal("期望获取到种子，但返回了空列表")
-	}
-
-	t.Logf("获取到 %d 个种子", len(torrents))
-
-	// 验证种子基本信息
-	for i, torrent := range torrents {
-		if torrent.Name == "" {
-			t.Errorf("第 %d 个种子名称为空", i)
-		}
-		if torrent.Link == "" {
-			t.Errorf("第 %d 个种子 Link 为空", i)
-		}
-		t.Logf("种子 %d: %s", i+1, torrent.Name)
-	}
-}
-
-// TestGetTorrents_WithExisting 测试 getTorrents 过滤已存在种子
-func TestGetTorrents_WithExisting(t *testing.T) {
-	t.Parallel()
-	memoryDB := ":memory:"
-	db, err := database.NewDB(&memoryDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	rssURL := "https://mikanani.me/RSS/MyBangumi?token=test"
-
-	ctx := context.Background()
-
-	r := New(db, nil, rss.NewClient(network.Default()))
-	// 第一次获取
-	firstTorrents := r.getTorrents(ctx, rssURL)
-	if len(firstTorrents) == 0 {
-		t.Fatal("第一次获取种子失败")
-	}
-
-	// 将第一个种子标记为下载中
-	firstTorrents[0].Status = model.TorrentDownloading
-	db.Torrent.Create(ctx, firstTorrents[0])
-
-	// 第二次获取，应该少一个
-	secondTorrents := r.getTorrents(ctx, rssURL)
-	if len(secondTorrents) != len(firstTorrents)-1 {
-		t.Errorf("期望 %d 个种子，实际 %d 个", len(firstTorrents)-1, len(secondTorrents))
-	}
-}
-
-// TestRefreshRSS 测试 RefreshRSS 的完整流程
-// RSS 源: https://mikanani.me/RSS/Bangumi?bangumiId=3391&subgroupid=370
-// 番剧: 败犬女主太多了！ (13 条种子: 1 条合集 + 12 集单集)
-// 排除: 合集
-func TestRefreshRSS(t *testing.T) {
+// TestRefreshFeed_SingleBangumiAndExcludeCollection 测试单番源过滤掉合集并精确入库 12 集单集。
+func TestRefreshFeed_SingleBangumiAndExcludeCollection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	db := newRefreshTestDB(t)
 
-	// 1. 初始化内存数据库
-	memoryDB := ":memory:"
-	db, err := database.NewDB(&memoryDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	// 2. 创建 RSS 订阅
 	rssURL := "https://mikanani.me/RSS/Bangumi?bangumiId=3391&subgroupid=370"
-	rssItem := &model.RSSItem{
+	feed := &model.RSSFeed{
 		Name:          "败犬女主太多了！",
-		Link:          rssURL,
+		URL:           rssURL,
 		Enabled:       true,
 		ExcludeFilter: "合集",
 	}
-	if err := db.RSS.Create(ctx, rssItem); err != nil {
+	if err := db.RSS.Create(ctx, feed); err != nil {
 		t.Fatalf("创建 RSS 失败: %v", err)
 	}
 
-	// 注入带 exclude filter 的独立 Parser，避免修改全局状态
 	p := parser.New(nil, &conf.RssParserConfig{
 		Filter: []string{"合集"},
 	})
 	r := New(db, p, rss.NewClient(network.Default()))
-
-	// 3. 调用 FindNewBangumi 发现新番并创建 Bangumi + EpisodeMetadata
-	r.FindNewBangumi(ctx, rssItem)
-
-	// 验证 bangumi 已创建
-	bangumis, err := db.Bangumi.List()
-	if err != nil {
-		t.Fatalf("查询番剧列表失败: %v", err)
-	}
-	if len(bangumis) == 0 {
-		t.Fatal("FindNewBangumi 未创建任何番剧")
-	}
-	t.Logf("FindNewBangumi 创建了 %d 个番剧", len(bangumis))
-	for _, b := range bangumis {
-		t.Logf("  番剧: %s, Year: %s, Season: %d, ExcludeFilter: %q", b.OfficialTitle, b.Year, b.Season, b.ExcludeFilter)
-	}
-
-	// 4. 调用 RefreshRSS 将过滤后的新种子统一入队
 	enqueuer := &stubEnqueuer{db: db}
-	r.RefreshRSS(ctx, rssURL, enqueuer)
+	r.RefreshFeed(ctx, feed, enqueuer)
 
-	// 5. 验证结果
 	if len(enqueuer.enqueued) != 12 {
-		t.Errorf("期望入队 12 个种子，实际 %d 个", len(enqueuer.enqueued))
+		t.Fatalf("期望入队 12 个种子，实际 %d 个", len(enqueuer.enqueued))
 	}
 
-	// 检查入库的种子数量（应该是 12，排除了 1 条合集）
 	torrents, err := db.Torrent.List(ctx)
 	if err != nil {
 		t.Fatalf("查询种子列表失败: %v", err)
 	}
-
-	t.Logf("入库种子数量: %d", len(torrents))
-	for _, torrent := range torrents {
-		t.Logf("  种子: %s", torrent.Name)
-		// 验证没有合集被入库
-		if strings.Contains(torrent.Name, "合集") {
-			t.Errorf("合集种子不应该被入库: %s", torrent.Name)
+	if len(torrents) != 12 {
+		t.Fatalf("期望入库 12 个种子，实际 %d 个", len(torrents))
+	}
+	for _, tr := range torrents {
+		if strings.Contains(tr.Name, "合集") {
+			t.Errorf("合集种子不应入库: %s", tr.Name)
+		}
+		if tr.Episode <= 0 || tr.AnimeID == nil || tr.SubscriptionID == nil {
+			t.Errorf("种子缺少标准集数或关联外键: %+v", tr)
 		}
 	}
 
-	// RSS 共 13 条，排除 1 条合集，应该入库 12 条
-	if len(torrents) != 12 {
-		t.Errorf("期望入库 12 个种子，实际 %d 个", len(torrents))
+	// 再次刷新同一源应全部命中已知 link 跳过，不再重复入队
+	r.RefreshFeed(ctx, feed, enqueuer)
+	if len(enqueuer.enqueued) != 12 {
+		t.Fatalf("重复刷新不应再次入队，当前总数 %d", len(enqueuer.enqueued))
 	}
 }
 
-// TestFindNewBangumi_FilterDirection 验证 RSS 的 IncludeFilter / ExcludeFilter 参数顺序正确
-func TestFindNewBangumi_FilterDirection(t *testing.T) {
+// TestRefreshFeed_FilterDirection 验证 RSS 的 IncludeFilter / ExcludeFilter 方向正确。
+func TestRefreshFeed_FilterDirection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rssURL := "https://mikanani.me/RSS/Bangumi?bangumiId=3391&subgroupid=370"
 
 	t.Run("ExcludeFilter 未命中时不应拦截番剧创建", func(t *testing.T) {
 		t.Parallel()
-		memoryDB := ":memory:"
-		db, err := database.NewDB(&memoryDB)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-
+		db := newRefreshTestDB(t)
 		r := New(db, nil, rss.NewClient(network.Default()))
-		r.FindNewBangumi(ctx, &model.RSSItem{
+		r.RefreshFeed(ctx, &model.RSSFeed{
 			Name:          "败犬女主太多了！",
-			Link:          rssURL,
+			URL:           rssURL,
 			ExcludeFilter: "不存在的排除关键字",
-		})
+			Enabled:       true,
+		}, nil)
 
-		bangumis, err := db.Bangumi.List()
-		if err != nil {
-			t.Fatalf("查询番剧列表失败: %v", err)
-		}
-		if len(bangumis) == 0 {
-			t.Fatal("ExcludeFilter 未命中任何种子，但 FindNewBangumi 未创建番剧（可能 include/exclude 传反）")
+		animes, err := db.Anime.List(ctx)
+		if err != nil || len(animes) == 0 {
+			t.Fatalf("ExcludeFilter 未命中，但未创建番剧 (len=%d, err=%v)", len(animes), err)
 		}
 	})
 
 	t.Run("IncludeFilter 未命中时应拦截番剧创建", func(t *testing.T) {
 		t.Parallel()
-		memoryDB := ":memory:"
-		db, err := database.NewDB(&memoryDB)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-
+		db := newRefreshTestDB(t)
 		r := New(db, nil, rss.NewClient(network.Default()))
-		r.FindNewBangumi(ctx, &model.RSSItem{
+		r.RefreshFeed(ctx, &model.RSSFeed{
 			Name:          "败犬女主太多了！",
-			Link:          rssURL,
+			URL:           rssURL,
 			IncludeFilter: "不存在的包含关键字",
-		})
+			Enabled:       true,
+		}, nil)
 
-		bangumis, err := db.Bangumi.List()
-		if err != nil {
-			t.Fatalf("查询番剧列表失败: %v", err)
-		}
-		if len(bangumis) != 0 {
-			t.Fatalf("IncludeFilter 未命中任何种子，但仍创建了 %d 个番剧", len(bangumis))
+		animes, err := db.Anime.List(ctx)
+		if err != nil || len(animes) != 0 {
+			t.Fatalf("IncludeFilter 未命中任何种子，但仍创建了 %d 个番剧 (err=%v)", len(animes), err)
 		}
 	})
 }
 
-func TestCreateBangumi(t *testing.T) {
-	// 创建内存数据库，测试完成后自动释放
-	memoryDB := ":memory:"
-	db, err := database.NewDB(&memoryDB)
+// TestRefreshFeed_DisabledAnimeNeverResurrectsAndMultiSubgroupCoexists 验证两大核心回归场景：
+//  1. 同一部番在聚合 RSS 中出现多个字幕组时，不锁字幕组，自动在同一 Anime 下派生两条独立 Subscription 并全部入队；
+//  2. 用户禁用整部 Anime 后，后续新集或新字幕组再次刷新时通过 title_mappings 识别并直接跳过，0 外部请求、绝不复活重建。
+func TestRefreshFeed_DisabledAnimeNeverResurrectsAndMultiSubgroupCoexists(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := newRefreshTestDB(t)
+
+	const feedURL = "https://example.com/rss/multi"
+	var round atomic.Int32
+	round.Store(1)
+
+	xmlRound1 := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Multi Group Feed</title>
+    <item>
+      <title>[ANi] 测试新番语 - 01 [1080P]</title>
+      <enclosure type="application/x-bittorrent" url="https://example.com/t/ani_01.torrent" />
+    </item>
+    <item>
+      <title>[LoliHouse] 测试新番语 - 01 [WebRip 1080p]</title>
+      <enclosure type="application/x-bittorrent" url="https://example.com/t/loli_01.torrent" />
+    </item>
+  </channel>
+</rss>`)
+
+	xmlRound2 := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Multi Group Feed</title>
+    <item>
+      <title>[ANi] 测试新番语 - 02 [1080P]</title>
+      <enclosure type="application/x-bittorrent" url="https://example.com/t/ani_02.torrent" />
+    </item>
+    <item>
+      <title>[Sakurato] 测试新番语 - 02 [1080P]</title>
+      <enclosure type="application/x-bittorrent" url="https://example.com/t/sakura_02.torrent" />
+    </item>
+  </channel>
+</rss>`)
+
+	var externalAPICalls atomic.Int32
+	netClient, err := network.New(
+		network.WithTransport(network.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() == feedURL {
+				body := xmlRound1
+				if round.Load() == 2 {
+					body = xmlRound2
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(bytes.NewReader(body)),
+				}, nil
+			}
+			externalAPICalls.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(nil)),
+			}, nil
+		})),
+		network.WithPerHostLimit(0, 0, 0),
+		network.WithRetry(0, 0, 0),
+		network.WithNoCache(),
+	)
 	if err != nil {
-		t.Fatalf("创建测试数据库失败: %v", err)
+		t.Fatalf("network.New: %v", err)
 	}
-	defer db.Close()
+	t.Cleanup(netClient.Close)
 
-	torrent := &model.Torrent{
-		Name:     "[ANi] Chitose Is in the Ramune Bottle / 弹珠汽水瓶里的千岁同学 - 02 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]",
-		Link:     "magnet:?xt=urn:btih:EXAMPLE1",
-		Homepage: "https://mikanani.me/Home/Episode/7c8c41e409922d9f2c34a726c92e77daf05558ff",
-	}
-	rssLink := "https://mikanani.me/RSS/Search?searchstr=ANI"
-	rssItem := &model.RSSItem{
-		Name: "ANI",
-		Link: rssLink,
+	feed := &model.RSSFeed{Name: "聚合测试", URL: feedURL, Enabled: true}
+	if err := db.RSS.Create(ctx, feed); err != nil {
+		t.Fatalf("create rss: %v", err)
 	}
 
-	// 调用被测函数
-	r := &Refresher{db: db}
-	r.createBangumi(context.Background(), torrent, rssItem)
+	p := parser.New(netClient, nil)
+	r := New(db, p, rss.NewClient(netClient))
+	enq := &stubEnqueuer{db: db}
 
-	// 验证数据库中是否创建了番剧
-	bangumi, err := db.Bangumi.GetByOfficialTitle("弹珠汽水瓶里的千岁同学")
-	if err != nil {
-		t.Fatalf("查询番剧失败: %v", err)
-	}
-	if bangumi == nil {
-		t.Fatal("未找到期望的番剧: 弹珠汽水瓶里的千岁同学")
-	}
+	// 第 1 轮：ANi 与 LoliHouse 同时发第 1 集 -> 只建 1 个 Anime，自动挂 2 条 Subscription，2 颗种子均入队
+	r.RefreshFeed(ctx, feed, enq)
 
-	// 验证基础信息
-	if bangumi.OfficialTitle != "弹珠汽水瓶里的千岁同学" {
-		t.Errorf("OfficialTitle = %v, want 弹珠汽水瓶里的千岁同学", bangumi.OfficialTitle)
+	animes, err := db.Anime.List(ctx)
+	if err != nil || len(animes) != 1 {
+		t.Fatalf("expected 1 anime, got %d (err=%v)", len(animes), err)
 	}
-	if bangumi.Year != "2025" {
-		t.Errorf("Year = %v, want 2025", bangumi.Year)
+	if len(animes[0].Subscriptions) != 2 {
+		t.Fatalf("expected 2 subgroup subscriptions (ANi + LoliHouse), got %+v", animes[0].Subscriptions)
 	}
-	if bangumi.Season != 1 {
-		t.Errorf("Season = %v, want 1", bangumi.Season)
-	}
-	if bangumi.RSSLink != rssLink {
-		t.Errorf("RSSLink = %v, want %v", bangumi.RSSLink, rssLink)
+	if len(enq.enqueued) != 2 {
+		t.Fatalf("expected 2 torrents enqueued in round 1, got %d", len(enq.enqueued))
 	}
 
-	// 验证 MikanItem
-	if bangumi.MikanID == nil || *bangumi.MikanID != 3774 {
-		t.Errorf("MikanID = %v, want 3774", bangumi.MikanID)
+	// 用户将该番禁用（拉黑整部番）
+	if err := db.Anime.SetEnabled(ctx, false, animes[0].ID); err != nil {
+		t.Fatalf("disable anime: %v", err)
 	}
 
-	// 验证 TmdbItem
-	if bangumi.TmdbID == nil || *bangumi.TmdbID != 261343 {
-		t.Errorf("TmdbID = %v, want 261343", bangumi.TmdbID)
+	// 第 2 轮：ANi 发第 2 集 + 新字幕组 Sakurato 发第 2 集 -> 必须直接跳过，0 次外网请求、0 新番复活、0 新入队
+	callsBeforeRound2 := externalAPICalls.Load()
+	round.Store(2)
+	r.RefreshFeed(ctx, feed, enq)
+
+	animesAfter, _ := db.Anime.List(ctx)
+	if len(animesAfter) != 1 || animesAfter[0].Enabled {
+		t.Fatalf("disabled anime resurrected or duplicated: %+v", animesAfter)
+	}
+	if len(animesAfter[0].Subscriptions) != 2 {
+		t.Fatalf("disabled anime should not spawn Sakurato subscription, got %+v", animesAfter[0].Subscriptions)
+	}
+	if len(enq.enqueued) != 2 {
+		t.Fatalf("disabled anime should not enqueue round 2 torrents, total=%d", len(enq.enqueued))
+	}
+	if gotCalls := externalAPICalls.Load() - callsBeforeRound2; gotCalls != 0 {
+		t.Fatalf("disabled anime triggered %d external metadata API calls in round 2, want 0", gotCalls)
 	}
 }

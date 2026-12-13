@@ -83,17 +83,17 @@ func newTestDB(t *testing.T) *database.DB {
 	return db
 }
 
-func seedBangumi(t *testing.T, db *database.DB, title string) *model.Bangumi {
+func seedBangumi(t *testing.T, db *database.DB, title string) *model.Anime {
 	t.Helper()
-	b := &model.Bangumi{
-		OfficialTitle: title,
-		Year:          "2025",
-		Season:        1,
+	a := &model.Anime{
+		Title:  title,
+		Year:   "2025",
+		Season: 1,
 	}
-	if err := db.Bangumi.Create(b); err != nil {
-		t.Fatalf("Bangumi.Create error: %v", err)
+	if err := db.Anime.Create(context.Background(), a); err != nil {
+		t.Fatalf("Anime.Create error: %v", err)
 	}
-	return b
+	return a
 }
 
 func fastOptions(renameEnabled bool) Options {
@@ -179,7 +179,7 @@ func TestPipeline_EndToEndDebouncedBatchAndRename(t *testing.T) {
 	opts.BatchDebounce = 40 * time.Millisecond
 	p := New(db, dl, nil, opts)
 	var renamed atomic.Int32
-	p.renameFn = func(_ context.Context, _ *model.Torrent, _ *model.Bangumi) error {
+	p.renameFn = func(_ context.Context, _ *model.Torrent, _ *model.Anime) error {
 		renamed.Add(1)
 		return nil
 	}
@@ -189,15 +189,15 @@ func TestPipeline_EndToEndDebouncedBatchAndRename(t *testing.T) {
 		created, err := p.Enqueue(context.Background(), &model.Torrent{
 			Link:      link,
 			Name:      fmt.Sprintf("[ANi] 败犬女主太多了 - %02d", i+1),
-			BangumiID: b.ID,
-			Bangumi:   b,
+			AnimeID: model.UintPtr(b.ID),
+			Anime:   b,
 		})
 		if err != nil || !created {
 			t.Fatalf("Enqueue %d = (%v, %v), want (true, nil)", i, created, err)
 		}
 	}
 	// 同 link 重复入队应幂等返回 false
-	if created, err := p.Enqueue(context.Background(), &model.Torrent{Link: link1, BangumiID: b.ID}); err != nil || created {
+	if created, err := p.Enqueue(context.Background(), &model.Torrent{Link: link1, AnimeID: model.UintPtr(b.ID)}); err != nil || created {
 		t.Fatalf("duplicate Enqueue = (%v, %v), want (false, nil)", created, err)
 	}
 
@@ -231,12 +231,12 @@ func TestPipeline_RenameDisabledCompletesAndNotifies(t *testing.T) {
 	p := New(db, dl, nil, fastOptions(false))
 	var renameCalled atomic.Bool
 	var notified atomic.Bool
-	p.renameFn = func(context.Context, *model.Torrent, *model.Bangumi) error {
+	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error {
 		renameCalled.Store(true)
 		return nil
 	}
-	p.notifyFn = func(_ context.Context, tr *model.Torrent, bg *model.Bangumi) {
-		if tr.Link == link && bg != nil && bg.OfficialTitle == "弹珠汽水瓶里的千岁同学" {
+	p.notifyFn = func(_ context.Context, tr *model.Torrent, bg *model.Anime) {
+		if tr.Link == link && bg != nil && bg.EffectiveTitle() == "弹珠汽水瓶里的千岁同学" {
 			notified.Store(true)
 		}
 	}
@@ -245,8 +245,8 @@ func TestPipeline_RenameDisabledCompletesAndNotifies(t *testing.T) {
 	if _, err := p.Enqueue(context.Background(), &model.Torrent{
 		Link:      link,
 		Name:      "[ANi] 弹珠汽水瓶里的千岁同学 - 01",
-		BangumiID: b.ID,
-		Bangumi:   b,
+		AnimeID: model.UintPtr(b.ID),
+		Anime:   b,
 	}); err != nil {
 		t.Fatalf("Enqueue error: %v", err)
 	}
@@ -286,11 +286,11 @@ func TestPipeline_SlotLimitAndTimeoutYield(t *testing.T) {
 	opts.MaxDownload = 1
 	opts.SlotTimeout = 60 * time.Millisecond
 	p := New(db, dl, nil, opts)
-	p.renameFn = func(context.Context, *model.Torrent, *model.Bangumi) error { return nil }
+	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error { return nil }
 	startPipeline(t, p)
 
-	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link1, Name: "ep01", BangumiID: b.ID, Bangumi: b})
-	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link2, Name: "ep02", BangumiID: b.ID, Bangumi: b})
+	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link1, Name: "ep01", AnimeID: model.UintPtr(b.ID), Anime: b})
+	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link2, Name: "ep02", AnimeID: model.UintPtr(b.ID), Anime: b})
 
 	// 初始只能推 1 个进入下载，第 2 个保持 pending
 	waitUntil(t, time.Second, func() bool {
@@ -324,7 +324,7 @@ func TestPipeline_RecoverResumesAllIncompleteStagesAndRespectsSlots(t *testing.T
 	_ = db.Torrent.Create(context.Background(), &model.Torrent{
 		Link:      linkPending,
 		Name:      "pending ep",
-		BangumiID: b.ID,
+		AnimeID: model.UintPtr(b.ID),
 		Status:    model.TorrentPending,
 	})
 	_ = db.Torrent.Create(context.Background(), &model.Torrent{
@@ -332,7 +332,7 @@ func TestPipeline_RecoverResumesAllIncompleteStagesAndRespectsSlots(t *testing.T
 		Name:        "downloading ep",
 		DownloadUID: hashDownloading,
 		PushedAt:    &now,
-		BangumiID:   b.ID,
+		AnimeID:   model.UintPtr(b.ID),
 		Status:      model.TorrentDownloading,
 	})
 	_ = db.Torrent.Create(context.Background(), &model.Torrent{
@@ -340,7 +340,7 @@ func TestPipeline_RecoverResumesAllIncompleteStagesAndRespectsSlots(t *testing.T
 		Name:        "downloaded ep",
 		DownloadUID: hashDownloaded,
 		PushedAt:    &now,
-		BangumiID:   b.ID,
+		AnimeID:   model.UintPtr(b.ID),
 		Status:      model.TorrentDownloaded,
 	})
 
@@ -365,7 +365,7 @@ func TestPipeline_RecoverResumesAllIncompleteStagesAndRespectsSlots(t *testing.T
 	opts.SlotTimeout = time.Hour // 不自动让位，严格检验恢复的 downloading 占住槽位
 	p := New(db, dl, nil, opts)
 	var renamedLinks sync.Map
-	p.renameFn = func(_ context.Context, tr *model.Torrent, _ *model.Bangumi) error {
+	p.renameFn = func(_ context.Context, tr *model.Torrent, _ *model.Anime) error {
 		renamedLinks.Store(tr.Link, true)
 		return nil
 	}
@@ -422,7 +422,7 @@ func TestPipeline_AddAndRenameRetriesAndPreciseRetryFromFailedStage(t *testing.T
 	p := New(db, dl, nil, fastOptions(true))
 	var failRename atomic.Bool
 	failRename.Store(true)
-	p.renameFn = func(context.Context, *model.Torrent, *model.Bangumi) error {
+	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error {
 		if failRename.Load() {
 			return errors.New("episode parse failed") // 非暂时性错误，直接失败不重试
 		}
@@ -430,7 +430,7 @@ func TestPipeline_AddAndRenameRetriesAndPreciseRetryFromFailedStage(t *testing.T
 	}
 	startPipeline(t, p)
 
-	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link, Name: "ep01", BangumiID: b.ID, Bangumi: b})
+	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link, Name: "ep01", AnimeID: model.UintPtr(b.ID), Anime: b})
 
 	// 应成功度过 Add 重试与下载，在 Rename 阶段落入 failed 并记录阶段与错误信息
 	waitUntil(t, 2*time.Second, func() bool {
@@ -485,10 +485,10 @@ func TestPipeline_WatcherListTransientBackoffDoesNotKillTorrents(t *testing.T) {
 	dl.Downloader = stub
 
 	p := New(db, dl, nil, fastOptions(true))
-	p.renameFn = func(context.Context, *model.Torrent, *model.Bangumi) error { return nil }
+	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error { return nil }
 	startPipeline(t, p)
 
-	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link, Name: "ep01", BangumiID: b.ID, Bangumi: b})
+	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link, Name: "ep01", AnimeID: model.UintPtr(b.ID), Anime: b})
 
 	waitUntil(t, 2*time.Second, func() bool {
 		return loadTorrent(t, db, link).Status == model.TorrentCompleted
@@ -510,10 +510,10 @@ func TestPipeline_WatcherHybridHashMissingTimeoutAndError(t *testing.T) {
 	now := time.Now()
 	expired := now.Add(-5 * time.Hour)
 	for _, tr := range []*model.Torrent{
-		{Link: linkHybrid, Name: "hybrid", DownloadUID: v1Hash, PushedAt: &now, BangumiID: b.ID, Status: model.TorrentDownloading},
-		{Link: linkMissing, Name: "missing", DownloadUID: missingHash, PushedAt: &now, BangumiID: b.ID, Status: model.TorrentDownloading},
-		{Link: linkErr, Name: "dlerr", DownloadUID: errHash, PushedAt: &now, BangumiID: b.ID, Status: model.TorrentDownloading},
-		{Link: linkTimeout, Name: "timeout", DownloadUID: timeoutHash, PushedAt: &expired, BangumiID: b.ID, Status: model.TorrentDownloading},
+		{Link: linkHybrid, Name: "hybrid", DownloadUID: v1Hash, PushedAt: &now, AnimeID: model.UintPtr(b.ID), Status: model.TorrentDownloading},
+		{Link: linkMissing, Name: "missing", DownloadUID: missingHash, PushedAt: &now, AnimeID: model.UintPtr(b.ID), Status: model.TorrentDownloading},
+		{Link: linkErr, Name: "dlerr", DownloadUID: errHash, PushedAt: &now, AnimeID: model.UintPtr(b.ID), Status: model.TorrentDownloading},
+		{Link: linkTimeout, Name: "timeout", DownloadUID: timeoutHash, PushedAt: &expired, AnimeID: model.UintPtr(b.ID), Status: model.TorrentDownloading},
 	} {
 		if err := db.Torrent.Create(context.Background(), tr); err != nil {
 			t.Fatalf("seed torrent error: %v", err)
@@ -533,7 +533,7 @@ func TestPipeline_WatcherHybridHashMissingTimeoutAndError(t *testing.T) {
 	dl.Downloader = stub
 
 	p := New(db, dl, nil, fastOptions(true))
-	p.renameFn = func(context.Context, *model.Torrent, *model.Bangumi) error { return nil }
+	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error { return nil }
 	startPipeline(t, p)
 
 	waitUntil(t, 2*time.Second, func() bool {
@@ -565,7 +565,7 @@ func TestPipeline_WatcherConfigErrorStopsWithoutCorruptingDownloading(t *testing
 		Name:        "auth ep",
 		DownloadUID: hash,
 		PushedAt:    &now,
-		BangumiID:   b.ID,
+		AnimeID:   model.UintPtr(b.ID),
 		Status:      model.TorrentDownloading,
 	})
 
@@ -625,11 +625,11 @@ func TestPipeline_DisableAndDeleteCancelInFlightAndFreeSlot(t *testing.T) {
 	opts := fastOptions(true)
 	opts.MaxDownload = 1
 	p := New(db, dl, nil, opts)
-	p.renameFn = func(context.Context, *model.Torrent, *model.Bangumi) error { return nil }
+	p.renameFn = func(context.Context, *model.Torrent, *model.Anime) error { return nil }
 	startPipeline(t, p)
 
-	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: linkBlocked, Name: "blocked", BangumiID: b.ID, Bangumi: b})
-	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: linkNext, Name: "next", BangumiID: b.ID, Bangumi: b})
+	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: linkBlocked, Name: "blocked", AnimeID: model.UintPtr(b.ID), Anime: b})
+	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: linkNext, Name: "next", AnimeID: model.UintPtr(b.ID), Anime: b})
 
 	select {
 	case <-addStarted:
@@ -638,7 +638,7 @@ func TestPipeline_DisableAndDeleteCancelInFlightAndFreeSlot(t *testing.T) {
 	}
 
 	// 禁用阻塞中的任务：应立即取消其 ctx、不标失败、写 disabled 并释放槽位让 linkNext 完成
-	if err := p.Disable(context.Background(), &model.Torrent{Link: linkBlocked, Name: "blocked", BangumiID: b.ID}); err != nil {
+	if err := p.Disable(context.Background(), &model.Torrent{Link: linkBlocked, Name: "blocked", AnimeID: model.UintPtr(b.ID)}); err != nil {
 		t.Fatalf("Disable error: %v", err)
 	}
 	if got := loadTorrent(t, db, linkBlocked).Status; got != model.TorrentDisabled {
@@ -684,7 +684,7 @@ func TestPipeline_GracefulShutdownPreservesInFlightStatus(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p.Start(ctx)
 
-	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link, Name: "ep01", BangumiID: b.ID, Bangumi: b})
+	_, _ = p.Enqueue(context.Background(), &model.Torrent{Link: link, Name: "ep01", AnimeID: model.UintPtr(b.ID), Anime: b})
 	select {
 	case <-addEntered:
 	case <-time.After(time.Second):

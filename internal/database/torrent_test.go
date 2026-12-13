@@ -122,9 +122,13 @@ func TestAddTorrent(t *testing.T) {
 		if ok, err := db.Torrent.MarkDownloaded(ctx, torrents[1].Link); err != nil || !ok {
 			t.Fatalf("MarkDownloaded = (%v, %v), want (true, nil)", ok, err)
 		}
-		downloaded, err := db.Torrent.ListByStatusWithBangumi(ctx, model.TorrentDownloaded, 0)
+		downloaded, err := db.Torrent.ListByStatusWithDetails(ctx, model.TorrentDownloaded, 0)
 		if err != nil || len(downloaded) != 1 || downloaded[0].Link != torrents[1].Link {
-			t.Fatalf("ListByStatusWithBangumi(downloaded) = (%+v, %v)", downloaded, err)
+			t.Fatalf("ListByStatusWithDetails(downloaded) = (%+v, %v)", downloaded, err)
+		}
+		byID, err := db.Torrent.GetByID(ctx, downloaded[0].ID)
+		if err != nil || byID.Link != torrents[1].Link {
+			t.Fatalf("GetByID(%d) = (%+v, %v)", downloaded[0].ID, byID, err)
 		}
 
 		// downloaded -> failed (stage=renaming) -> ResetStatus back to downloaded -> completed

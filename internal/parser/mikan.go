@@ -10,11 +10,32 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"goto-bangumi/internal/model"
 )
+
+// MikanInfo 表示从 Mikan 番剧页面解析出的结构化元数据。
+type MikanInfo struct {
+	ID            int
+	OfficialTitle string
+	Season        int
+	PosterLink    string
+}
+
+// ToAnimeSource 将 Mikan 解析结果转换为统一的数据库外部源快照模型。
+func (m *MikanInfo) ToAnimeSource(syncedAt time.Time) model.AnimeSource {
+	return model.AnimeSource{
+		Provider:   model.ProviderMikan,
+		ExternalID: strconv.Itoa(m.ID),
+		Season:     m.Season,
+		Title:      m.OfficialTitle,
+		PosterURL:  m.PosterLink,
+		SyncedAt:   syncedAt,
+	}
+}
 
 var (
 	bangumiPosterMarker = []byte(`<div class="bangumi-poster`)
@@ -86,7 +107,7 @@ func stripMikanSeason(title string) (string, int) {
 }
 
 // ParseMikan 请求并解析 Mikan 番剧页面信息
-func (p *Parser) ParseMikan(ctx context.Context, homepage string) (*model.MikanItem, error) {
+func (p *Parser) ParseMikan(ctx context.Context, homepage string) (*MikanInfo, error) {
 	// Fetch HTML content from the URL
 	content, err := p.httpClient().Get(ctx, homepage)
 	if err != nil {
@@ -109,8 +130,8 @@ func (p *Parser) ParseMikanPoster(ctx context.Context, homepage string) (string,
 }
 
 // parseMikanHTML 通过字节匹配解析 Mikan 网页的 HTML 内容，避免构建 DOM 树
-func parseMikanHTML(content []byte, pageURL string) (*model.MikanItem, error) {
-	info := model.NewMikanItem()
+func parseMikanHTML(content []byte, pageURL string) (*MikanInfo, error) {
+	info := &MikanInfo{Season: 1}
 
 	// 先定位 bangumi-poster 跳过前面无关 HTML，后续标题和 RSS 链接紧随其后
 	if idx := bytes.Index(content, bangumiPosterMarker); idx >= 0 {

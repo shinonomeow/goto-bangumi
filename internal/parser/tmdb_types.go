@@ -21,6 +21,9 @@ type TVShow struct {
 	ID           int          `json:"id"`
 	Name         string       `json:"name"`
 	OriginalName string       `json:"original_name"`
+	PosterPath   string       `json:"poster_path"`
+	Status       string       `json:"status"`
+	InProduction bool         `json:"in_production"`
 	Seasons      []SeasonTMDB `json:"seasons"`
 	VoteAverage  float64      `json:"vote_average"`
 }

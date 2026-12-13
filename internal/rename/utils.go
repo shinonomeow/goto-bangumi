@@ -12,7 +12,7 @@ import (
 	"goto-bangumi/internal/parser"
 )
 
-func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*model.Bangumi, error) {
+func (r *Renamer) getAnime(ctx context.Context, torrent *model.Torrent) (*model.Anime, error) {
 	// 从 download 列表中找到对应种子的下载目录信息
 	torrents, err := r.downloader.ListTorrents(ctx)
 	if err != nil {
@@ -29,8 +29,8 @@ func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*mode
 		return nil, fmt.Errorf("torrent %s (duid=%s) not found in downloader list", torrent.Name, torrent.DownloadUID)
 	}
 	savePath := downloadInfo.SavePath
-	// 从 savePath 提取出 bangumi 的名字和季度 以及 可能存在的年份 组成为 savePath/BangumiName (Year)/Season \d
-	// 首先提取一个相对路径, 拿到最后的 BangumiName (Year)/Season \d, 以 downloader.SavePath 为基准
+	// 从 savePath 提取出番剧的名字和季度 以及 可能存在的年份 组成为 savePath/AnimeTitle (Year)/Season \d
+	// 首先提取一个相对路径, 拿到最后的 AnimeTitle (Year)/Season \d, 以 downloader.SavePath 为基准
 	relativePath, err := filepath.Rel(r.downloader.SavePath, savePath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve relative path for %s (path=%s): %w", torrent.Name, savePath, err)
@@ -40,62 +40,57 @@ func (r *Renamer) getBangumi(ctx context.Context, torrent *model.Torrent) (*mode
 	if err != nil {
 		return nil, fmt.Errorf("parse path info failed for %s (relativePath=%s): %w", torrent.Name, relativePath, err)
 	}
-	// 去数据库中查找 bangumi 信息
-	var bangumi *model.Bangumi
+	// 去数据库中查找 Anime 信息
+	var anime *model.Anime
 	if r.db != nil {
-		var err error
-		bangumi, err = r.db.Bangumi.GetByOfficialTitle(pathInfo.BangumiName)
+		anime, err = r.db.Anime.GetByTitle(ctx, pathInfo.BangumiName, pathInfo.SeasonNumber)
 		if err != nil {
-			slog.Debug("[rename] Failed to get bangumi from database", "name", torrent.Name, "bangumiName", pathInfo.BangumiName, "error", err)
-			// 如果没有找到的话,就新建一个 bangumi
-			bangumi = nil
+			slog.Debug("[rename] Failed to get anime from database", "name", torrent.Name, "animeName", pathInfo.BangumiName, "error", err)
+			anime = nil
 		}
 	}
-	if bangumi == nil {
-		// 如果没有找到的话,就新建一个 bangumi
-		bangumi = &model.Bangumi{
-			OfficialTitle: pathInfo.BangumiName,
-			Season:        pathInfo.SeasonNumber,
-			Year:          pathInfo.Year,
+	if anime == nil {
+		// 如果数据库中没有对应档案，基于路径解析结果构造临时 Anime
+		anime = &model.Anime{
+			Title:  pathInfo.BangumiName,
+			Season: pathInfo.SeasonNumber,
+			Year:   pathInfo.Year,
 		}
 	}
-	return bangumi, nil
+	return anime, nil
 }
 
-// GenPath 生成新的文件路径,形如 败犬女主太多了 (2024) S01E02 - Ani.mp4
-func GenPath(torrentName string, bangumi *model.Bangumi) (*model.EpisodeMetadata, string) {
+// GenPath 生成新的文件路径,形如 败犬女主太多了 (2024) S01E02 - ANi.mp4
+func GenPath(torrentName string, anime *model.Anime, offset int) (*parser.TitleMeta, string) {
 	metaInfo := parser.ParseTitle(torrentName)
-	newPath := genPathWithMeta(torrentName, metaInfo, bangumi)
+	newPath, _ := genPathWithMeta(torrentName, metaInfo, anime, offset)
 	if newPath == "" {
 		return nil, ""
 	}
 	return metaInfo, newPath
 }
 
-// genPathWithMeta 根据已解析的元数据生成重命名后的目标文件名
-func genPathWithMeta(torrentName string, metaInfo *model.EpisodeMetadata, bangumi *model.Bangumi) string {
+// genPathWithMeta 根据已解析的元数据与规则偏移量生成重命名后的目标文件名及应用偏移后的标准集数
+func genPathWithMeta(torrentName string, metaInfo *parser.TitleMeta, anime *model.Anime, offset int) (string, int) {
 	if metaInfo == nil || !metaInfo.HasEpisode() {
 		slog.Error("[rename] Failed to parse episode from torrent name", "torrentName", torrentName)
-		return ""
+		return "", 0
 	}
-	episode := metaInfo.Episode
-
-	// offset, 默认是0
-	episode += bangumi.Offset
+	episode := metaInfo.Episode + offset
 
 	// 获取文件扩展名
 	ext := filepath.Ext(torrentName)
 
-	// 构建基本路径: OfficialTitle
-	newPath := bangumi.OfficialTitle
+	// 构建基本路径: EffectiveTitle（优先取用户自定义标题）
+	newPath := anime.EffectiveTitle()
 
 	// 添加年份 (如果配置启用且存在)
-	if renameConfig.Year && bangumi.Year != "" {
-		newPath += fmt.Sprintf(" (%s)", bangumi.Year)
+	if renameConfig.Year && anime.Year != "" {
+		newPath += fmt.Sprintf(" (%s)", anime.Year)
 	}
 
 	// 添加季度和集数: S01E02
-	newPath += fmt.Sprintf(" S%02dE%02d", bangumi.Season, episode)
+	newPath += fmt.Sprintf(" S%02dE%02d", anime.EffectiveSeason(), episode)
 
 	// 添加字幕组信息 (如果配置启用且存在)
 	if renameConfig.Group && metaInfo.Group != "" {
@@ -105,5 +100,5 @@ func genPathWithMeta(torrentName string, metaInfo *model.EpisodeMetadata, bangum
 	// 添加文件扩展名
 	newPath += ext
 	// TODO: 字幕文件还要加 chs, cht 等标识
-	return newPath
+	return newPath, episode
 }
